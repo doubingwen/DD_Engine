@@ -63,6 +63,7 @@ Swapchain::Swapchain(const Device& device, VkPhysicalDevice physicalDevice,
     }
 
     const VkSurfaceFormatKHR format = chooseSurfaceFormat(physicalDevice, surface);
+    colorFormat_ = format.format;
     std::uint32_t imageCount = capabilities.minImageCount;
     if (capabilities.maxImageCount == 0 || imageCount < capabilities.maxImageCount) {
         ++imageCount;
@@ -135,6 +136,10 @@ VkSwapchainKHR Swapchain::handle() const noexcept {
 
 VkExtent2D Swapchain::extent() const noexcept {
     return extent_;
+}
+
+VkFormat Swapchain::colorFormat() const noexcept {
+    return colorFormat_;
 }
 
 const SwapchainImage& Swapchain::image(std::uint32_t index) const noexcept {

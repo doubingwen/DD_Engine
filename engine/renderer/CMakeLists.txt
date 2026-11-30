@@ -1,0 +1,30 @@
+set(triangle_shaders
+    "${PROJECT_SOURCE_DIR}/shaders/triangle.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/triangle.frag"
+)
+
+foreach(shader IN LISTS triangle_shaders)
+    get_filename_component(shader_name "${shader}" NAME)
+    set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
+    set(shader_header "${shader_dir}/${shader_name}.inc")
+    add_custom_command(
+        OUTPUT "${shader_header}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+        COMMAND Vulkan::glslc --target-env=vulkan1.3 -mfmt=num -o "${shader_header}" "${shader}"
+        DEPENDS Vulkan::glslc "${shader}"
+        COMMENT "Compiling ${shader_name}"
+        VERBATIM
+    )
+    list(APPEND triangle_shader_headers "${shader_header}")
+endforeach()
+
+add_library(dd_renderer STATIC
+    include/dd/renderer/triangle_renderer.h
+    src/triangle_renderer.cpp
+    ${triangle_shaders}
+    ${triangle_shader_headers}
+)
+add_library(dd::renderer ALIAS dd_renderer)
+
+target_include_directories(dd_renderer PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
+target_link_libraries(dd_renderer PUBLIC dd::vulkan)

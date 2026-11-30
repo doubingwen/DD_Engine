@@ -1,14 +1,53 @@
-#include "dd/vulkan/clear_renderer.h"
+#include "dd/renderer/triangle_renderer.h"
 
-#include "vulkan_query.h"
+#include "dd/vulkan/check_result.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
+#include <span>
 
-namespace dd_vulkan {
+namespace dd_renderer {
+namespace {
 
-ClearRenderer::ClearRenderer(const Device& device, VkPhysicalDevice physicalDevice, VkSurfaceKHR surface)
-    : device_(device), physicalDevice_(physicalDevice), surface_(surface) {
+struct Vertex {
+    float position[2];
+    float color[3];
+};
+
+constexpr Vertex triangleVertices[] = {
+    {{ 0.00f, -0.60f}, {1.00f, 0.12f, 0.12f}},
+    {{-0.58f,  0.45f}, {0.10f, 1.00f, 0.30f}},
+    {{ 0.58f,  0.45f}, {0.20f, 0.40f, 1.00f}},
+};
+
+// 一个顶点缓冲绑到槽位 0，每读一个顶点，地址前进 sizeof(Vertex) 字节。
+constexpr VkVertexInputBindingDescription vertexBindings[] = {
+    {.binding = 0, .stride = sizeof(Vertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+};
+
+// 同一条绑定提供两个属性。location 与 triangle.vert 中的 in 对应。
+constexpr VkVertexInputAttributeDescription vertexAttributes[] = {
+    {.location = 0, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(Vertex, position)},
+    {.location = 1, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(Vertex, color)},
+};
+
+constexpr std::uint32_t vertexCode[] = {
+#include "triangle.vert.inc"
+};
+constexpr std::uint32_t fragmentCode[] = {
+#include "triangle.frag.inc"
+};
+
+} // namespace
+
+using dd_vulkan::checkVkResult;
+
+TriangleRenderer::TriangleRenderer(const dd_vulkan::Device& device,
+                                   VkPhysicalDevice physicalDevice, VkSurfaceKHR surface)
+    : device_(device), physicalDevice_(physicalDevice), surface_(surface),
+      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{triangleVertices})) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -37,13 +76,14 @@ ClearRenderer::ClearRenderer(const Device& device, VkPhysicalDevice physicalDevi
     }
 }
 
-ClearRenderer::~ClearRenderer() {
+TriangleRenderer::~TriangleRenderer() {
     vkDeviceWaitIdle(device_.handle());
+    pipeline_.reset();
     swapchain_.reset();
     releaseFrameResources();
 }
 
-void ClearRenderer::releaseFrameResources() noexcept {
+void TriangleRenderer::releaseFrameResources() noexcept {
     const VkDevice handle = device_.handle();
     vkDestroyFence(handle, renderFinished_, nullptr);
     vkDestroySemaphore(handle, imageAvailable_, nullptr);
@@ -51,7 +91,7 @@ void ClearRenderer::releaseFrameResources() noexcept {
     vkDestroyCommandPool(handle, commandPool_, nullptr);
 }
 
-void ClearRenderer::recordCommands(const SwapchainImage& image, VkExtent2D extent) const {
+void TriangleRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExtent2D extent) const {
     checkVkResult(vkResetCommandBuffer(commandBuffer_, 0), "vkResetCommandBuffer");
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -99,6 +139,23 @@ void ClearRenderer::recordCommands(const SwapchainImage& image, VkExtent2D exten
         .pColorAttachments = &colorAttachment,
     };
     vkCmdBeginRendering(commandBuffer_, &rendering);
+
+    const VkViewport viewport{
+        .width = static_cast<float>(extent.width),
+        .height = static_cast<float>(extent.height),
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
+    // 绑定到图形管线绑定点，后续 vkCmdDraw 使用这条管线。
+    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
+    vkCmdSetViewport(commandBuffer_, 0, 1, &viewport);
+    vkCmdSetScissor(commandBuffer_, 0, 1, &scissor);
+    const VkBuffer buffer = vertexBuffer_.handle();
+    const VkDeviceSize bufferOffset = 0;
+    vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &buffer, &bufferOffset);
+    vkCmdDraw(commandBuffer_, static_cast<std::uint32_t>(std::size(triangleVertices)), 1, 0, 0);
+
     vkCmdEndRendering(commandBuffer_);
 
     barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
@@ -111,7 +168,7 @@ void ClearRenderer::recordCommands(const SwapchainImage& image, VkExtent2D exten
     checkVkResult(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
 }
 
-bool ClearRenderer::draw(VkExtent2D windowExtent) {
+bool TriangleRenderer::draw(VkExtent2D windowExtent) {
     if (windowExtent.width == 0 || windowExtent.height == 0) {
         return false;
     }
@@ -127,7 +184,7 @@ bool ClearRenderer::draw(VkExtent2D windowExtent) {
             swapchain_.reset();
         }
 		//创建新的交换链
-        swapchain_ = std::make_unique<Swapchain>(device_, physicalDevice_, surface_, windowExtent);
+        swapchain_ = std::make_unique<dd_vulkan::Swapchain>(device_, physicalDevice_, surface_, windowExtent);
         windowExtent_ = windowExtent;
     }
 
@@ -135,6 +192,11 @@ bool ClearRenderer::draw(VkExtent2D windowExtent) {
     if (swapchainHandle == VK_NULL_HANDLE) {
         swapchain_.reset();
         return false;
+    }
+
+    if (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat()) {
+        pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
+            handle, swapchain_->colorFormat(), vertexCode, fragmentCode, vertexBindings, vertexAttributes);
     }
 
     std::uint32_t imageIndex = 0;
@@ -153,8 +215,9 @@ bool ClearRenderer::draw(VkExtent2D windowExtent) {
     if (acquireResult != VK_SUBOPTIMAL_KHR) {
         checkVkResult(acquireResult, "vkAcquireNextImageKHR");
     }
-    //记录命令
+	//记录命令，选择交换链图像，清除颜色，提交命令，等待GPU完成，提交交换链图像显示
     recordCommands(swapchain_->image(imageIndex), swapchain_->extent());
+    //描述这个信号量提交时怎么用
     const VkSemaphoreSubmitInfo imageReady{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
         .semaphore = imageAvailable_,
@@ -178,6 +241,7 @@ bool ClearRenderer::draw(VkExtent2D windowExtent) {
     checkVkResult(vkWaitForFences(handle, 1, &renderFinished_, VK_TRUE,
                                   std::numeric_limits<std::uint64_t>::max()),
                   "vkWaitForFences");
+	//给交互链提交命令，告诉交换链图像已经准备好显示了
     const VkPresentInfoKHR presentInfo{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .swapchainCount = 1,
@@ -195,4 +259,4 @@ bool ClearRenderer::draw(VkExtent2D windowExtent) {
     return presentResult != VK_ERROR_OUT_OF_DATE_KHR;
 }
 
-} // namespace dd_vulkan
+} // namespace dd_renderer

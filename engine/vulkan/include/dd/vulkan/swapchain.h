@@ -23,6 +23,7 @@ public:
 
     [[nodiscard]] VkSwapchainKHR handle() const noexcept;
     [[nodiscard]] VkExtent2D extent() const noexcept;
+    [[nodiscard]] VkFormat colorFormat() const noexcept;
     [[nodiscard]] const SwapchainImage& image(std::uint32_t index) const noexcept;
 
 private:
@@ -31,6 +32,7 @@ private:
     VkDevice device_;
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkExtent2D extent_{};
+    VkFormat colorFormat_ = VK_FORMAT_UNDEFINED;
     std::vector<SwapchainImage> images_;
 };
 

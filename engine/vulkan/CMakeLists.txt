@@ -1,18 +1,20 @@
-find_package(Vulkan 1.3 REQUIRED)
-
 add_library(dd_vulkan STATIC
-    include/dd/vulkan/clear_renderer.h
+    include/dd/vulkan/check_result.h
     include/dd/vulkan/device.h
+    include/dd/vulkan/graphics_pipeline.h
     include/dd/vulkan/instance.h
     include/dd/vulkan/loader.h
     include/dd/vulkan/physical_device.h
     include/dd/vulkan/swapchain.h
-    src/clear_renderer.cpp
+    include/dd/vulkan/vertex_buffer.h
+    src/check_result.cpp
     src/device.cpp
+    src/graphics_pipeline.cpp
     src/instance.cpp
     src/loader.cpp
     src/physical_device.cpp
     src/swapchain.cpp
+    src/vertex_buffer.cpp
     src/vulkan_query.h
 )
 add_library(dd::vulkan ALIAS dd_vulkan)

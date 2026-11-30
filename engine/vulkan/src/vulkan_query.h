@@ -1,19 +1,11 @@
 #pragma once
 
-#include <vulkan/vulkan.h>
+#include "dd/vulkan/check_result.h"
 
 #include <cstdint>
-#include <stdexcept>
-#include <string>
 #include <vector>
 
 namespace dd_vulkan {
-
-inline void checkVkResult(VkResult result, const char* operation) {
-    if (result != VK_SUCCESS) {
-        throw std::runtime_error(std::string(operation) + " failed with VkResult " + std::to_string(result));
-    }
-}
 
 template <typename T, typename Query>
 std::vector<T> queryVkList(Query query, const char* operation) {

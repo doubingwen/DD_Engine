@@ -5,7 +5,7 @@
 
 #ifdef _WIN32
 #include "dd/platform/window.h"
-#include "dd/vulkan/clear_renderer.h"
+#include "dd/renderer/triangle_renderer.h"
 #include "dd/vulkan/win32_surface.h"
 #endif
 
@@ -90,7 +90,7 @@ int main() {
 #ifdef _WIN32
         std::cout << "Presentation queue acquired (family " << device.presentQueueFamilyIndex()
                   << ", queue 0)\n";
-        dd_vulkan::ClearRenderer renderer(device, physicalDevice.handle, surface.handle());
+        dd_renderer::TriangleRenderer renderer(device, physicalDevice.handle, surface.handle());
         window.show();
 
         bool firstFramePresented = false;
@@ -103,7 +103,7 @@ int main() {
 
             const bool presented = renderer.draw({size.width, size.height});
             if (presented && !firstFramePresented) {
-                std::cout << "First clear frame submitted for presentation" << std::endl;
+                std::cout << "First triangle frame submitted for presentation" << std::endl;
                 firstFramePresented = true;
             }
         }
