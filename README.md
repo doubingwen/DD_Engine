@@ -16,22 +16,22 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 .\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe
 ```
 
-Sandbox 会打印 Vulkan Loader 版本，用于验证 CMake 找到 SDK、程序完成链接，以及当前环境可以调用 Vulkan。后续的设备探测会单独检查 GPU 的 Vulkan 版本和功能支持。
+Sandbox 会打印 Loader、物理设备和队列族信息。在 Windows 上，它会选择支持图形和呈现的队列，创建交换链，再通过 Vulkan 把窗口清成蓝色。窗口尺寸变化时重建交换链，最小化时等待窗口消息，关闭窗口后退出。Debug 构建需要 `VK_LAYER_KHRONOS_validation`，警告和错误会输出到标准错误流。
 
 ## 目录与职责
 
 | 目录 | 职责 |
 | --- | --- |
 | `apps/sandbox/` | 组装引擎模块，运行开发中需要验证的功能。 |
+| `engine/platform/` | 创建 Win32 窗口并处理窗口消息。 |
 | `engine/vulkan/` | 直接调用 Vulkan。实例、设备、交换链、命令提交和 GPU 资源的生命周期在这里实现。 |
 
-当前依赖方向为 `dd_sandbox` → `dd::vulkan` → `Vulkan::Vulkan`。引擎模块各自提供 CMake target，跨模块依赖通过 `target_link_libraries` 声明。调用方可用的头文件放在 `include/dd/<模块名>/`，模块的实现和内部头文件放在 `src/`。
+CMake 的依赖方向为 `dd_sandbox` → `dd::vulkan` → `Vulkan::Vulkan`。Vulkan 后端的 C++ 命名空间是 `dd_vulkan`。引擎模块各自提供 CMake target，跨模块依赖通过 `target_link_libraries` 声明。声明放在 `.h`，实现放在 `.cpp`。调用方可用的头文件放在 `include/dd/<模块名>/`，模块的实现和内部头文件放在 `src/`。
 
 ## 后续模块的落点
 
 | 目录 | 启用时机与职责 |
 | --- | --- |
-| `engine/platform/` | 开始窗口清屏时加入。负责窗口、事件循环和 Vulkan Surface 创建所需的窗口系统接入。 |
 | `engine/renderer/` | 开始绘制时加入。负责帧渲染流程和绘制组织，通过 `dd::vulkan` 使用 GPU。 |
 | `shaders/` | 加入第一个图形管线时创建。存放 shader 源码，编译产物进入构建目录。 |
 

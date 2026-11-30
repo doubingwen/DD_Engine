@@ -1,14 +1,113 @@
-#include "dd/vulkan/loader.hpp"
+#include "dd/vulkan/device.h"
+#include "dd/vulkan/instance.h"
+#include "dd/vulkan/loader.h"
+#include "dd/vulkan/physical_device.h"
 
+#ifdef _WIN32
+#include "dd/platform/window.h"
+#include "dd/vulkan/clear_renderer.h"
+#include "dd/vulkan/win32_surface.h"
+#endif
+
+#include <cstddef>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+
+void printPhysicalDevices(const std::vector<dd_vulkan::PhysicalDeviceInfo>& devices) {
+    std::cout << "Physical devices: " << devices.size() << '\n';
+    for (const auto& device : devices) {
+        const auto apiVersion = device.properties.apiVersion;
+        std::cout << "  " << device.properties.deviceName << " (Vulkan "
+                  << VK_API_VERSION_MAJOR(apiVersion) << '.' << VK_API_VERSION_MINOR(apiVersion)
+                  << '.' << VK_API_VERSION_PATCH(apiVersion) << ")\n";
+
+        for (std::size_t index = 0; index < device.queueFamilies.size(); ++index) {
+            const auto& family = device.queueFamilies[index];
+            const bool graphics = (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+            const bool compute = (family.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+            // Graphics and compute queues also support transfer operations.
+            const bool transfer = graphics || compute || (family.queueFlags & VK_QUEUE_TRANSFER_BIT) != 0;
+
+            std::cout << "    Queue family " << index << " (queue count " << family.queueCount << ")"
+                      << " graphics=" << (graphics ? "yes" : "no")
+                      << " compute=" << (compute ? "yes" : "no")
+                      << " transfer=" << (transfer ? "yes" : "no") << '\n';
+        }
+    }
+}
+
+} // namespace
 
 int main() {
+#ifdef NDEBUG
+    constexpr bool enableValidation = false;
+#else
+    constexpr bool enableValidation = true;
+#endif
+
     try {
-        const auto version = dd::vulkan::queryLoaderVersion();
+        const auto version = dd_vulkan::queryLoaderVersion();
         std::cout << "DD_Engine Sandbox\nVulkan loader "
                   << version.major << '.' << version.minor << '.' << version.patch << '\n';
+
+#ifdef _WIN32
+        const dd_platform::Window window(L"DD_Engine Sandbox");
+        const dd_vulkan::Instance instance(
+            enableValidation, dd_vulkan::Win32Surface::requiredInstanceExtensions());
+#else
+        const dd_vulkan::Instance instance(enableValidation);
+#endif
+        std::cout << "Vulkan instance created (validation "
+                  << (enableValidation ? "on" : "off") << ")\n";
+
+#ifdef _WIN32
+        const dd_vulkan::Win32Surface surface(instance, window.module(), window.handle());
+        std::cout << "Win32 surface created\n";
+#endif
+
+        const auto devices = dd_vulkan::enumeratePhysicalDevices(instance);
+        if (devices.empty()) {
+            throw std::runtime_error("No physical devices were found for the Vulkan instance");
+        }
+        printPhysicalDevices(devices);
+
+#ifdef _WIN32
+        const dd_vulkan::Device device(devices, surface.handle());
+#else
+        const dd_vulkan::Device device(devices);
+#endif
+        const auto& physicalDevice = devices[device.physicalDeviceIndex()];
+        std::cout << "Logical device created for "
+                  << physicalDevice.properties.deviceName << '\n';
+        std::cout << "Graphics queue acquired (family " << device.graphicsQueueFamilyIndex()
+                  << ", queue 0)\n";
+
+#ifdef _WIN32
+        std::cout << "Presentation queue acquired (family " << device.presentQueueFamilyIndex()
+                  << ", queue 0)\n";
+        dd_vulkan::ClearRenderer renderer(device, physicalDevice.handle, surface.handle());
+        window.show();
+
+        bool firstFramePresented = false;
+        while (window.pollEvents()) {
+            const auto size = window.clientSize();
+            if (size.width == 0 || size.height == 0) {
+                window.waitForEvents();
+                continue;
+            }
+
+            const bool presented = renderer.draw({size.width, size.height});
+            if (presented && !firstFramePresented) {
+                std::cout << "First clear frame submitted for presentation" << std::endl;
+                firstFramePresented = true;
+            }
+        }
+#endif
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "DD_Engine Sandbox: " << error.what() << '\n';

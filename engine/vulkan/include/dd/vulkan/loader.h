@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace dd::vulkan {
+namespace dd_vulkan {
 
 struct LoaderVersion {
     std::uint32_t major;
@@ -12,4 +12,4 @@ struct LoaderVersion {
 
 [[nodiscard]] LoaderVersion queryLoaderVersion();
 
-} // namespace dd::vulkan
+} // namespace dd_vulkan

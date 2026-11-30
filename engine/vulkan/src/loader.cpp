@@ -1,11 +1,11 @@
-#include "dd/vulkan/loader.hpp"
+#include "dd/vulkan/loader.h"
 
 #include <vulkan/vulkan.h>
 
 #include <stdexcept>
 #include <string>
 
-namespace dd::vulkan {
+namespace dd_vulkan {
 
 LoaderVersion queryLoaderVersion() {
     std::uint32_t version = 0;
@@ -22,4 +22,4 @@ LoaderVersion queryLoaderVersion() {
     };
 }
 
-} // namespace dd::vulkan
+} // namespace dd_vulkan
