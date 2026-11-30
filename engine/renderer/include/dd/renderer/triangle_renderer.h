@@ -2,8 +2,10 @@
 
 #include "dd/vulkan/graphics_pipeline.h"
 #include "dd/vulkan/swapchain.h"
+#include "dd/vulkan/upload_buffer.h"
 #include "dd/vulkan/vertex_buffer.h"
 
+#include <chrono>
 #include <memory>
 
 namespace dd_renderer {
@@ -27,6 +29,8 @@ private:
     VkPhysicalDevice physicalDevice_;
     VkSurfaceKHR surface_;
     dd_vulkan::VertexBuffer vertexBuffer_;
+    dd_vulkan::UploadBuffer indexBuffer_;
+    const std::chrono::steady_clock::time_point animationStart_ = std::chrono::steady_clock::now();
     std::unique_ptr<dd_vulkan::Swapchain> swapchain_;
     std::unique_ptr<dd_vulkan::GraphicsPipeline> pipeline_;
     VkExtent2D windowExtent_{};

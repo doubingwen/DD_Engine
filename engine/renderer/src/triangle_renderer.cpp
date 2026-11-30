@@ -2,10 +2,12 @@
 
 #include "dd/vulkan/check_result.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <span>
 
 namespace dd_renderer {
@@ -16,10 +18,30 @@ struct Vertex {
     float color[3];
 };
 
-constexpr Vertex triangleVertices[] = {
-    {{ 0.00f, -0.60f}, {1.00f, 0.12f, 0.12f}},
-    {{-0.58f,  0.45f}, {0.10f, 1.00f, 0.30f}},
-    {{ 0.58f,  0.45f}, {0.20f, 0.40f, 1.00f}},
+constexpr Vertex rectangleVertices[] = {
+    {{-0.72f, -0.36f}, {1.00f, 0.12f, 0.12f}}, // 0 左上
+    {{ 0.72f, -0.36f}, {1.00f, 0.85f, 0.10f}}, // 1 右上
+    {{ 0.72f,  0.36f}, {0.20f, 0.40f, 1.00f}}, // 2 右下
+    {{-0.72f,  0.36f}, {0.10f, 1.00f, 0.30f}}, // 3 左下
+};
+
+constexpr std::uint16_t rectangleIndices[] = {
+    0, 1, 2,
+    2, 3, 0,
+};
+
+// 字段顺序与 triangle.vert 的 push_constant 块一致，偏移以字节计。
+struct RectanglePushConstants {
+    float angleRadians;
+    float aspectRatio;
+};
+static_assert(offsetof(RectanglePushConstants, aspectRatio) == 4);
+static_assert(sizeof(RectanglePushConstants) == 8);
+
+constexpr VkPushConstantRange rectanglePushRange{
+    .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+    .offset = 0,
+    .size = sizeof(RectanglePushConstants),
 };
 
 // 一个顶点缓冲绑到槽位 0，每读一个顶点，地址前进 sizeof(Vertex) 字节。
@@ -47,7 +69,9 @@ using dd_vulkan::checkVkResult;
 TriangleRenderer::TriangleRenderer(const dd_vulkan::Device& device,
                                    VkPhysicalDevice physicalDevice, VkSurfaceKHR surface)
     : device_(device), physicalDevice_(physicalDevice), surface_(surface),
-      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{triangleVertices})) {
+      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{rectangleVertices})),
+      indexBuffer_(device.handle(), physicalDevice, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                   std::as_bytes(std::span{rectangleIndices})) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -147,14 +171,26 @@ void TriangleRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, Vk
         .maxDepth = 1.0f,
     };
     const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
-    // 绑定到图形管线绑定点，后续 vkCmdDraw 使用这条管线。
+    // 绑定到图形管线绑定点，后续 vkCmdDrawIndexed 使用这条管线。
     vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
     vkCmdSetViewport(commandBuffer_, 0, 1, &viewport);
     vkCmdSetScissor(commandBuffer_, 0, 1, &scissor);
     const VkBuffer buffer = vertexBuffer_.handle();
     const VkDeviceSize bufferOffset = 0;
     vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &buffer, &bufferOffset);
-    vkCmdDraw(commandBuffer_, static_cast<std::uint32_t>(std::size(triangleVertices)), 1, 0, 0);
+    // 从索引缓冲的第 0 字节开始，每个 uint16_t 选取绑定点 0 中的一个顶点。
+    vkCmdBindIndexBuffer(commandBuffer_, indexBuffer_.handle(), 0, VK_INDEX_TYPE_UINT16);
+
+    constexpr double secondsPerTurn = 8.0;
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - animationStart_;
+    const double turn = std::fmod(elapsed.count(), secondsPerTurn) / secondsPerTurn;
+    const RectanglePushConstants transform{
+        .angleRadians = static_cast<float>(turn * 2.0 * std::numbers::pi),
+        .aspectRatio = viewport.width / viewport.height,
+    };
+    vkCmdPushConstants(commandBuffer_, pipeline_->layout(), rectanglePushRange.stageFlags,
+                       rectanglePushRange.offset, rectanglePushRange.size, &transform);
+    vkCmdDrawIndexed(commandBuffer_, static_cast<std::uint32_t>(std::size(rectangleIndices)), 1, 0, 0, 0);
 
     vkCmdEndRendering(commandBuffer_);
 
@@ -196,7 +232,8 @@ bool TriangleRenderer::draw(VkExtent2D windowExtent) {
 
     if (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat()) {
         pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
-            handle, swapchain_->colorFormat(), vertexCode, fragmentCode, vertexBindings, vertexAttributes);
+            handle, swapchain_->colorFormat(), vertexCode, fragmentCode, vertexBindings, vertexAttributes,
+            std::span{&rectanglePushRange, 1});
     }
 
     std::uint32_t imageIndex = 0;

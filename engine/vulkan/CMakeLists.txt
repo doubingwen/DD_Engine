@@ -6,6 +6,7 @@ add_library(dd_vulkan STATIC
     include/dd/vulkan/loader.h
     include/dd/vulkan/physical_device.h
     include/dd/vulkan/swapchain.h
+    include/dd/vulkan/upload_buffer.h
     include/dd/vulkan/vertex_buffer.h
     src/check_result.cpp
     src/device.cpp
@@ -14,6 +15,7 @@ add_library(dd_vulkan STATIC
     src/loader.cpp
     src/physical_device.cpp
     src/swapchain.cpp
+    src/upload_buffer.cpp
     src/vertex_buffer.cpp
     src/vulkan_query.h
 )

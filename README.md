@@ -16,7 +16,7 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 .\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe
 ```
 
-Sandbox 会打印 Loader、物理设备和队列族信息。在 Windows 上，它会选择支持图形和呈现的队列，创建交换链，再通过动态渲染在蓝色背景上画出一个彩色三角形。窗口尺寸变化时重建交换链，最小化时等待窗口消息，关闭窗口后退出。Debug 构建需要 `VK_LAYER_KHRONOS_validation`，警告和错误会输出到标准错误流。
+Sandbox 会打印 Loader、物理设备和队列族信息。在 Windows 上，它会选择支持图形和呈现的队列，创建交换链，再通过动态渲染在蓝色背景上画出一个绕中心旋转的彩色矩形。矩形由两个三角形组成，6 个索引引用 4 个顶点。每帧通过推送常量将旋转角度和交换链宽高比传给顶点着色器。窗口尺寸变化时重建交换链，最小化时等待窗口消息，关闭窗口后退出。Debug 构建需要 `VK_LAYER_KHRONOS_validation`，警告和错误会输出到标准错误流。
 
 ## 目录与职责
 

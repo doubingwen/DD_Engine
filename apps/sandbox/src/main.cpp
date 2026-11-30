@@ -103,7 +103,7 @@ int main() {
 
             const bool presented = renderer.draw({size.width, size.height});
             if (presented && !firstFramePresented) {
-                std::cout << "First triangle frame submitted for presentation" << std::endl;
+                std::cout << "First indexed rectangle frame submitted for presentation" << std::endl;
                 firstFramePresented = true;
             }
         }
