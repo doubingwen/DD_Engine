@@ -8,6 +8,7 @@
 
 namespace dd_vulkan {
 
+/// 为 Win32 窗口创建并管理 VkSurfaceKHR，供 Vulkan 查询呈现支持和创建交换链。
 class Win32Surface {
 public:
     [[nodiscard]] static std::span<const char* const> requiredInstanceExtensions() noexcept;

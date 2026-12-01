@@ -4,6 +4,7 @@
 
 namespace dd_vulkan {
 
+/// 用 UploadBuffer 上传顶点数据，提供可绑定到顶点输入槽的 VkBuffer。
 class VertexBuffer {
 public:
     VertexBuffer(VkDevice device, VkPhysicalDevice physicalDevice, std::span<const std::byte> data);

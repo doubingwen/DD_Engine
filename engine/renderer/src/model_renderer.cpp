@@ -1,77 +1,52 @@
-#include "dd/renderer/triangle_renderer.h"
+#include "dd/renderer/model_renderer.h"
 
 #include "dd/vulkan/check_result.h"
+#include "model_texture.h"
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <limits>
-#include <numbers>
 #include <span>
 
 namespace dd_renderer {
 namespace {
 
-struct Vertex {
-    float position[2];
-    float color[3];
+constexpr VkFormat depthFormat = VK_FORMAT_D16_UNORM;
+/// 传给顶点着色器的推送常量，用模型中心、半径和视口宽高比计算固定视角下的顶点位置。
+struct ViewConstants {
+    std::array<float, 3> center;
+    float radius;
+    float aspect;
 };
+static_assert(offsetof(ViewConstants, radius) == 12 && offsetof(ViewConstants, aspect) == 16);
+constexpr VkPushConstantRange viewRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ViewConstants)};
 
-constexpr Vertex rectangleVertices[] = {
-    {{-0.72f, -0.36f}, {1.00f, 0.12f, 0.12f}}, // 0 左上
-    {{ 0.72f, -0.36f}, {1.00f, 0.85f, 0.10f}}, // 1 右上
-    {{ 0.72f,  0.36f}, {0.20f, 0.40f, 1.00f}}, // 2 右下
-    {{-0.72f,  0.36f}, {0.10f, 1.00f, 0.30f}}, // 3 左下
-};
-
-constexpr std::uint16_t rectangleIndices[] = {
-    0, 1, 2,
-    2, 3, 0,
-};
-
-// 字段顺序与 triangle.vert 的 push_constant 块一致，偏移以字节计。
-struct RectanglePushConstants {
-    float angleRadians;
-    float aspectRatio;
-};
-static_assert(offsetof(RectanglePushConstants, aspectRatio) == 4);
-static_assert(sizeof(RectanglePushConstants) == 8);
-
-constexpr VkPushConstantRange rectanglePushRange{
-    .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
-    .offset = 0,
-    .size = sizeof(RectanglePushConstants),
-};
-
-// 一个顶点缓冲绑到槽位 0，每读一个顶点，地址前进 sizeof(Vertex) 字节。
 constexpr VkVertexInputBindingDescription vertexBindings[] = {
-    {.binding = 0, .stride = sizeof(Vertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
+    {.binding = 0, .stride = sizeof(ModelVertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
 };
-
-// 同一条绑定提供两个属性。location 与 triangle.vert 中的 in 对应。
 constexpr VkVertexInputAttributeDescription vertexAttributes[] = {
-    {.location = 0, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(Vertex, position)},
-    {.location = 1, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(Vertex, color)},
+    {.location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(ModelVertex, position)},
+    {.location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(ModelVertex, uv)},
 };
 
 constexpr std::uint32_t vertexCode[] = {
-#include "triangle.vert.inc"
+#include "model.vert.inc"
 };
 constexpr std::uint32_t fragmentCode[] = {
-#include "triangle.frag.inc"
+#include "model.frag.inc"
 };
 
 } // namespace
 
 using dd_vulkan::checkVkResult;
 
-TriangleRenderer::TriangleRenderer(const dd_vulkan::Device& device,
-                                   VkPhysicalDevice physicalDevice, VkSurfaceKHR surface)
+ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
+                             VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Model& model)
     : device_(device), physicalDevice_(physicalDevice), surface_(surface),
-      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{rectangleVertices})),
+      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{model.vertices})),
       indexBuffer_(device.handle(), physicalDevice, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                   std::as_bytes(std::span{rectangleIndices})) {
+                   std::as_bytes(std::span{model.indices})),
+      indexCount_(static_cast<std::uint32_t>(model.indices.size())), center_(model.center), radius_(model.radius) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -89,6 +64,8 @@ TriangleRenderer::TriangleRenderer(const dd_vulkan::Device& device,
         };
         checkVkResult(vkAllocateCommandBuffers(handle, &bufferInfo, &commandBuffer_), "vkAllocateCommandBuffers");
 
+        texture_ = std::make_unique<ModelTexture>(device_, physicalDevice_, commandBuffer_, model.texturePath);
+
         const VkSemaphoreCreateInfo semaphoreInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         checkVkResult(vkCreateSemaphore(handle, &semaphoreInfo, nullptr, &imageAvailable_), "vkCreateSemaphore");
 
@@ -100,14 +77,14 @@ TriangleRenderer::TriangleRenderer(const dd_vulkan::Device& device,
     }
 }
 
-TriangleRenderer::~TriangleRenderer() {
+ModelRenderer::~ModelRenderer() {
     vkDeviceWaitIdle(device_.handle());
     pipeline_.reset();
     swapchain_.reset();
     releaseFrameResources();
 }
 
-void TriangleRenderer::releaseFrameResources() noexcept {
+void ModelRenderer::releaseFrameResources() noexcept {
     const VkDevice handle = device_.handle();
     vkDestroyFence(handle, renderFinished_, nullptr);
     vkDestroySemaphore(handle, imageAvailable_, nullptr);
@@ -115,7 +92,7 @@ void TriangleRenderer::releaseFrameResources() noexcept {
     vkDestroyCommandPool(handle, commandPool_, nullptr);
 }
 
-void TriangleRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExtent2D extent) const {
+void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExtent2D extent) const {
     checkVkResult(vkResetCommandBuffer(commandBuffer_, 0), "vkResetCommandBuffer");
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -155,12 +132,33 @@ void TriangleRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, Vk
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .clearValue = {.color = {.float32 = {0.018f, 0.08f, 0.28f, 1.0f}}},
     };
+    // 上一帧已通过 fence 完成。每帧清除深度，旧内容可丢弃。
+    const VkImageMemoryBarrier2 depthBarrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        .srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+        .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = depth_->handle(), .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .levelCount = 1, .layerCount = 1},
+    };
+    const VkDependencyInfo depthDependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &depthBarrier};
+    vkCmdPipelineBarrier2(commandBuffer_, &depthDependency);
+    const VkRenderingAttachmentInfo depthAttachment{
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = depth_->view(),
+        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .clearValue = {.depthStencil = {.depth = 1.0f}},
+    };
     const VkRenderingInfo rendering{
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
         .renderArea = {.offset = {0, 0}, .extent = extent},
         .layerCount = 1,
         .colorAttachmentCount = 1,
         .pColorAttachments = &colorAttachment,
+        .pDepthAttachment = &depthAttachment,
     };
     vkCmdBeginRendering(commandBuffer_, &rendering);
 
@@ -178,19 +176,14 @@ void TriangleRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, Vk
     const VkBuffer buffer = vertexBuffer_.handle();
     const VkDeviceSize bufferOffset = 0;
     vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &buffer, &bufferOffset);
-    // 从索引缓冲的第 0 字节开始，每个 uint16_t 选取绑定点 0 中的一个顶点。
-    vkCmdBindIndexBuffer(commandBuffer_, indexBuffer_.handle(), 0, VK_INDEX_TYPE_UINT16);
+    // 从索引缓冲的第 0 字节开始，每个 uint32_t 选取绑定点 0 中的一个顶点。
+    vkCmdBindIndexBuffer(commandBuffer_, indexBuffer_.handle(), 0, VK_INDEX_TYPE_UINT32);
 
-    constexpr double secondsPerTurn = 8.0;
-    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - animationStart_;
-    const double turn = std::fmod(elapsed.count(), secondsPerTurn) / secondsPerTurn;
-    const RectanglePushConstants transform{
-        .angleRadians = static_cast<float>(turn * 2.0 * std::numbers::pi),
-        .aspectRatio = viewport.width / viewport.height,
-    };
-    vkCmdPushConstants(commandBuffer_, pipeline_->layout(), rectanglePushRange.stageFlags,
-                       rectanglePushRange.offset, rectanglePushRange.size, &transform);
-    vkCmdDrawIndexed(commandBuffer_, static_cast<std::uint32_t>(std::size(rectangleIndices)), 1, 0, 0, 0);
+    const VkDescriptorSet material = texture_->set();
+    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->layout(), 0, 1, &material, 0, nullptr);
+    const ViewConstants view{center_, radius_, viewport.width / viewport.height};
+    vkCmdPushConstants(commandBuffer_, pipeline_->layout(), viewRange.stageFlags, viewRange.offset, viewRange.size, &view);
+    vkCmdDrawIndexed(commandBuffer_, indexCount_, 1, 0, 0, 0);
 
     vkCmdEndRendering(commandBuffer_);
 
@@ -204,7 +197,7 @@ void TriangleRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, Vk
     checkVkResult(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
 }
 
-bool TriangleRenderer::draw(VkExtent2D windowExtent) {
+bool ModelRenderer::draw(VkExtent2D windowExtent) {
     if (windowExtent.width == 0 || windowExtent.height == 0) {
         return false;
     }
@@ -230,10 +223,16 @@ bool TriangleRenderer::draw(VkExtent2D windowExtent) {
         return false;
     }
 
+    const auto extent = swapchain_->extent();
+    if (!depth_ || depth_->extent().width != extent.width || depth_->extent().height != extent.height) {
+        depth_ = std::make_unique<dd_vulkan::Image>(handle, physicalDevice_, extent, depthFormat,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    }
     if (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat()) {
+        const VkDescriptorSetLayout materialLayout = texture_->layout();
         pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
             handle, swapchain_->colorFormat(), vertexCode, fragmentCode, vertexBindings, vertexAttributes,
-            std::span{&rectanglePushRange, 1});
+            std::span{&viewRange, 1}, std::span{&materialLayout, 1}, depthFormat);
     }
 
     std::uint32_t imageIndex = 0;

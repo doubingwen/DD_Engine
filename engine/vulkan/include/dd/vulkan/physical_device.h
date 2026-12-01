@@ -6,6 +6,7 @@
 
 namespace dd_vulkan {
 
+/// 保存枚举到的物理设备句柄、设备属性和队列族信息，供逻辑设备创建时选择。
 struct PhysicalDeviceInfo {
     // Borrowed from the Vulkan instance used to enumerate this device.
     VkPhysicalDevice handle = VK_NULL_HANDLE;

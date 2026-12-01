@@ -7,6 +7,7 @@
 
 namespace dd_vulkan {
 
+/// 用着色器和顶点输入等状态创建图形管线，并管理描述符集与推送常量使用的管线布局。
 class GraphicsPipeline {
 public:
     GraphicsPipeline(VkDevice device, VkFormat colorFormat,
@@ -14,7 +15,9 @@ public:
                      std::span<const std::uint32_t> fragmentCode,
                      std::span<const VkVertexInputBindingDescription> bindings = {},
                      std::span<const VkVertexInputAttributeDescription> attributes = {},
-                     std::span<const VkPushConstantRange> pushConstantRanges = {});
+                     std::span<const VkPushConstantRange> pushConstantRanges = {},
+                     std::span<const VkDescriptorSetLayout> setLayouts = {},
+                     VkFormat depthFormat = VK_FORMAT_UNDEFINED);
     ~GraphicsPipeline();
 
     GraphicsPipeline(const GraphicsPipeline&) = delete;

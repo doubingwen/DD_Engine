@@ -6,11 +6,13 @@
 
 namespace dd_platform {
 
+/// 保存窗口客户区的宽度和高度，供渲染器确定绘制区域。
 struct WindowSize {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
 };
 
+/// 管理 Win32 窗口，处理窗口消息并提供原生窗口句柄和客户区尺寸。
 class Window {
 public:
     explicit Window(const wchar_t* title);

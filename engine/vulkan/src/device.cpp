@@ -10,6 +10,7 @@
 namespace dd_vulkan {
 namespace {
 
+/// 记录选中的物理设备索引及图形、呈现队列族索引，供创建逻辑设备时使用。
 struct QueueSelection {
     std::size_t deviceIndex;
     std::uint32_t graphicsFamily;

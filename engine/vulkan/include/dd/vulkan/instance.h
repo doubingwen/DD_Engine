@@ -6,6 +6,7 @@
 
 namespace dd_vulkan {
 
+/// 管理 Vulkan 实例和所需的实例扩展，并在启用验证时接收调试消息。
 class Instance {
 public:
     explicit Instance(bool enableValidation, std::span<const char* const> requiredExtensions = {});

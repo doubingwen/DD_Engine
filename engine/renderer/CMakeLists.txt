@@ -1,9 +1,9 @@
-set(triangle_shaders
-    "${PROJECT_SOURCE_DIR}/shaders/triangle.vert"
-    "${PROJECT_SOURCE_DIR}/shaders/triangle.frag"
+set(model_shaders
+    "${PROJECT_SOURCE_DIR}/shaders/model.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/model.frag"
 )
 
-foreach(shader IN LISTS triangle_shaders)
+foreach(shader IN LISTS model_shaders)
     get_filename_component(shader_name "${shader}" NAME)
     set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
     set(shader_header "${shader_dir}/${shader_name}.inc")
@@ -15,16 +15,21 @@ foreach(shader IN LISTS triangle_shaders)
         COMMENT "Compiling ${shader_name}"
         VERBATIM
     )
-    list(APPEND triangle_shader_headers "${shader_header}")
+    list(APPEND model_shader_headers "${shader_header}")
 endforeach()
 
 add_library(dd_renderer STATIC
-    include/dd/renderer/triangle_renderer.h
-    src/triangle_renderer.cpp
-    ${triangle_shaders}
-    ${triangle_shader_headers}
+    include/dd/renderer/model_renderer.h
+    include/dd/renderer/model.h
+    src/model.cpp
+    src/model_texture.cpp
+    src/model_texture.h
+    src/model_renderer.cpp
+    ${model_shaders}
+    ${model_shader_headers}
 )
 add_library(dd::renderer ALIAS dd_renderer)
 
 target_include_directories(dd_renderer PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
+target_include_directories(dd_renderer SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb" "${PROJECT_SOURCE_DIR}/third_party/tinyobjloader")
 target_link_libraries(dd_renderer PUBLIC dd::vulkan)

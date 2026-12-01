@@ -5,7 +5,7 @@
 
 #ifdef _WIN32
 #include "dd/platform/window.h"
-#include "dd/renderer/triangle_renderer.h"
+#include "dd/renderer/model_renderer.h"
 #include "dd/vulkan/win32_surface.h"
 #endif
 
@@ -17,6 +17,21 @@
 #include <vector>
 
 namespace {
+
+#ifdef _WIN32
+std::filesystem::path executableDirectory() {
+    std::wstring path(260, L'\0');
+    for (;;) {
+        const DWORD count = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (count == 0) throw std::runtime_error("Could not locate the Sandbox executable");
+        if (count < path.size()) {
+            path.resize(count);
+            return std::filesystem::path(path).parent_path();
+        }
+        path.resize(path.size() * 2);
+    }
+}
+#endif
 
 void printPhysicalDevices(const std::vector<dd_vulkan::PhysicalDeviceInfo>& devices) {
     std::cout << "Physical devices: " << devices.size() << '\n';
@@ -90,7 +105,10 @@ int main() {
 #ifdef _WIN32
         std::cout << "Presentation queue acquired (family " << device.presentQueueFamilyIndex()
                   << ", queue 0)\n";
-        dd_renderer::TriangleRenderer renderer(device, physicalDevice.handle, surface.handle());
+        const auto model = dd_renderer::loadObj(executableDirectory() / "assets/models/viking_room/viking_room.obj");
+        std::cout << "Viking Room: " << model.vertices.size() << " vertices, "
+                  << model.indices.size() / 3 << " triangles; texture " << model.texturePath.filename() << '\n';
+        dd_renderer::ModelRenderer renderer(device, physicalDevice.handle, surface.handle(), model);
         window.show();
 
         bool firstFramePresented = false;
@@ -103,7 +121,7 @@ int main() {
 
             const bool presented = renderer.draw({size.width, size.height});
             if (presented && !firstFramePresented) {
-                std::cout << "First indexed rectangle frame submitted for presentation" << std::endl;
+                std::cout << "First textured model frame submitted for presentation" << std::endl;
                 firstFramePresented = true;
             }
         }

@@ -5,6 +5,7 @@
 namespace dd_vulkan {
 namespace {
 
+/// 将 SPIR-V 字节码创建为临时着色器模块，并在图形管线创建结束后释放模块。
 struct ShaderModule {
     ShaderModule(VkDevice device, std::span<const std::uint32_t> code) : device(device) {
         const VkShaderModuleCreateInfo info{
@@ -33,7 +34,8 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
                                    std::span<const std::uint32_t> fragmentCode,
                                    std::span<const VkVertexInputBindingDescription> bindings,
                                    std::span<const VkVertexInputAttributeDescription> attributes,
-                                   std::span<const VkPushConstantRange> pushConstantRanges)
+                                   std::span<const VkPushConstantRange> pushConstantRanges,
+                                   std::span<const VkDescriptorSetLayout> setLayouts, VkFormat depthFormat)
     : device_(device), colorFormat_(colorFormat) {
     const ShaderModule vertexShader(device_, vertexCode);
     const ShaderModule fragmentShader(device_, fragmentCode);
@@ -104,16 +106,21 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
         .dynamicStateCount = 2,
         .pDynamicStates = dynamicStates,
     };
+    const VkPipelineDepthStencilStateCreateInfo depth{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE, .depthCompareOp = VK_COMPARE_OP_LESS,
+    };
     const VkPipelineRenderingCreateInfo rendering{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = 1,
         // 对应片元着色器 location = 0 的输出。
         .pColorAttachmentFormats = &colorFormat_,
+        .depthAttachmentFormat = depthFormat,
     };
     const VkPipelineLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 0,
-        .pSetLayouts = nullptr,
+        .setLayoutCount = static_cast<std::uint32_t>(setLayouts.size()),
+        .pSetLayouts = setLayouts.data(),
         .pushConstantRangeCount = static_cast<std::uint32_t>(pushConstantRanges.size()),
         .pPushConstantRanges = pushConstantRanges.data(),
     };
@@ -129,6 +136,7 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
         .pViewportState = &viewportState,
         .pRasterizationState = &rasterization,
         .pMultisampleState = &multisampling,
+        .pDepthStencilState = depthFormat == VK_FORMAT_UNDEFINED ? nullptr : &depth,
         .pColorBlendState = &colorBlending,
         .pDynamicState = &dynamicState,
         .layout = layout_,

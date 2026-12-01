@@ -8,6 +8,7 @@
 
 namespace dd_vulkan {
 
+/// 选择物理设备和队列族，创建逻辑设备，并提供图形队列和呈现队列。
 class Device {
 public:
     // The instance used to enumerate the physical devices must outlive this device.

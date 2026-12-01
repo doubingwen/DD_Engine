@@ -16,13 +16,16 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 .\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe
 ```
 
-Sandbox 会打印 Loader、物理设备和队列族信息。在 Windows 上，它会选择支持图形和呈现的队列，创建交换链，再通过动态渲染在蓝色背景上画出一个绕中心旋转的彩色矩形。矩形由两个三角形组成，6 个索引引用 4 个顶点。每帧通过推送常量将旋转角度和交换链宽高比传给顶点着色器。窗口尺寸变化时重建交换链，最小化时等待窗口消息，关闭窗口后退出。Debug 构建需要 `VK_LAYER_KHRONOS_validation`，警告和错误会输出到标准错误流。
+Windows Sandbox 使用固定正交相机显示 Viking Room，启动时输出设备、模型顶点数和三角形数。构建会把模型资源复制到可执行文件旁边的 `assets/models/viking_room/`，可以直接从 Visual Studio 启动。窗口缩放时更新交换链和深度附件，最小化时等待窗口消息。Debug 构建使用 `VK_LAYER_KHRONOS_validation`。
+
+模型读取器使用 tinyobjloader 读取 OBJ 的位置、UV 和索引，从 MTL 的 `map_Kd` 找到颜色贴图。本示例支持使用同一张 PNG 颜色贴图的网格。stb_image 解码 PNG 后，程序通过暂存缓冲上传像素，片元着色器通过 `set = 0, binding = 0` 读取图像并进行线性采样。资源来源和许可见 [Viking Room 署名](assets/models/viking_room/CREDITS.md)。
 
 ## 目录与职责
 
 | 目录 | 职责 |
 | --- | --- |
 | `apps/sandbox/` | 组装引擎模块，运行开发中需要验证的功能。 |
+| `assets/models/` | 每个模型一个目录，OBJ、MTL 和贴图保留相对路径。 |
 | `engine/platform/` | 创建 Win32 窗口并处理窗口消息。 |
 | `engine/vulkan/` | 封装 Vulkan 实例、设备、交换链和图形管线。 |
 | `engine/renderer/` | 组织每帧的图像获取、命令录制、提交和显示。 |

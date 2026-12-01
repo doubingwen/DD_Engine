@@ -2,6 +2,7 @@ add_library(dd_vulkan STATIC
     include/dd/vulkan/check_result.h
     include/dd/vulkan/device.h
     include/dd/vulkan/graphics_pipeline.h
+    include/dd/vulkan/image.h
     include/dd/vulkan/instance.h
     include/dd/vulkan/loader.h
     include/dd/vulkan/physical_device.h
@@ -11,6 +12,7 @@ add_library(dd_vulkan STATIC
     src/check_result.cpp
     src/device.cpp
     src/graphics_pipeline.cpp
+    src/image.cpp
     src/instance.cpp
     src/loader.cpp
     src/physical_device.cpp
