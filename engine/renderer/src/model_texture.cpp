@@ -1,4 +1,4 @@
-#include "model_texture.h"
+#include "dd/renderer/model_texture.h"
 #include "dd/vulkan/check_result.h"
 #include "dd/vulkan/upload_buffer.h"
 
@@ -13,7 +13,7 @@
 namespace dd_renderer {
 namespace {
 
-void uploadPixels(const dd_vulkan::Device& device, VkCommandBuffer cmd, VkBuffer staging,
+void submitPixelCopy(const dd_vulkan::Device& device, VkCommandBuffer cmd, VkBuffer staging,
                   const dd_vulkan::Image& image) {
     using dd_vulkan::checkVkResult;
     const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -50,10 +50,37 @@ void uploadPixels(const dd_vulkan::Device& device, VkCommandBuffer cmd, VkBuffer
     checkVkResult(vkQueueWaitIdle(device.graphicsQueue()), "vkQueueWaitIdle(texture)");
 }
 
+// 上传发生在模型构造时。提交完成后即可释放临时命令池及其中的命令缓冲。
+void uploadPixels(const dd_vulkan::Device& device, VkBuffer staging, const dd_vulkan::Image& image) {
+    using dd_vulkan::checkVkResult;
+    const VkCommandPoolCreateInfo poolInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
+        .queueFamilyIndex = device.graphicsQueueFamilyIndex(),
+    };
+    VkCommandPool pool;
+    checkVkResult(vkCreateCommandPool(device.handle(), &poolInfo, nullptr, &pool), "vkCreateCommandPool(texture)");
+    try {
+        const VkCommandBufferAllocateInfo allocation{
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = pool,
+            .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            .commandBufferCount = 1,
+        };
+        VkCommandBuffer commands;
+        checkVkResult(vkAllocateCommandBuffers(device.handle(), &allocation, &commands), "vkAllocateCommandBuffers(texture)");
+        submitPixelCopy(device, commands, staging, image);
+    } catch (...) {
+        vkDestroyCommandPool(device.handle(), pool, nullptr);
+        throw;
+    }
+    vkDestroyCommandPool(device.handle(), pool, nullptr);
+}
+
 } // namespace
 
 ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
-                           VkCommandBuffer commands, const std::filesystem::path& file) : device_(device.handle()) {
+                           const std::filesystem::path& file) : device_(device.handle()) {
     using dd_vulkan::checkVkResult;
     int width{}, height{};
     std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
@@ -68,7 +95,7 @@ ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice phy
     //将数据放buffer缓冲中
     dd_vulkan::UploadBuffer staging(device_, physicalDevice, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes);
 	//改布局，并且将buffer数据拷贝到image中，GPU端的image现在有数据了
-    uploadPixels(device, commands, staging.handle(), *image_);
+    uploadPixels(device, staging.handle(), *image_);
 
     try {
         const VkSamplerCreateInfo samplerInfo{

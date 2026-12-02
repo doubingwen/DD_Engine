@@ -2,11 +2,8 @@
 
 #include "dd/vulkan/graphics_pipeline.h"
 #include "dd/vulkan/swapchain.h"
-#include "dd/vulkan/upload_buffer.h"
-#include "dd/vulkan/vertex_buffer.h"
 
-#include "dd/renderer/model.h"
-#include "dd/renderer/model_camera.h"
+#include "dd/renderer/scene.h"
 #include "dd/vulkan/image.h"
 #include <array>
 #include <cstddef>
@@ -14,19 +11,20 @@
 
 namespace dd_renderer {
 
-class ModelTexture;
+class CameraGpuResources;
 
 /// 管理模型的绘制资源，每帧获取交换链图像，绘制带纹理和深度测试的模型并提交显示。
 class ModelRenderer {
 public:
-    ModelRenderer(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Model& model);
+    // 场景和设备都由调用方持有，生命周期须覆盖渲染器。
+    ModelRenderer(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Scene& scene);
     ~ModelRenderer();
 
     ModelRenderer(const ModelRenderer&) = delete;
     ModelRenderer& operator=(const ModelRenderer&) = delete;
 
     // Returns true when a frame has been accepted for presentation.
-    [[nodiscard]] bool draw(VkExtent2D windowExtent, const ModelCamera& camera = {});
+    [[nodiscard]] bool draw(VkExtent2D windowExtent);
 
 private:
     /// 一帧独占的资源。提交完成后，CPU 才能再次录制该命令缓冲并复用深度图。
@@ -38,18 +36,15 @@ private:
     };
 
     void recordCommands(const FrameResources& frame, const dd_vulkan::SwapchainImage& image,
-                        VkExtent2D extent, const ModelCamera& camera) const;
+                        VkExtent2D extent, VkDescriptorSet cameraSet) const;
+    void drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet) const;
     void releaseFrameResources() noexcept;
 
     const dd_vulkan::Device& device_;
     VkPhysicalDevice physicalDevice_;
     VkSurfaceKHR surface_;
-    dd_vulkan::VertexBuffer vertexBuffer_;
-    dd_vulkan::UploadBuffer indexBuffer_;
-    std::uint32_t indexCount_;
-    std::array<float, 3> center_;
-    float radius_;
-    std::unique_ptr<ModelTexture> texture_;
+    const Scene& scene_;
+    std::unique_ptr<CameraGpuResources> cameraResources_;
     std::unique_ptr<dd_vulkan::Swapchain> swapchain_;
     std::unique_ptr<dd_vulkan::GraphicsPipeline> pipeline_;
     VkExtent2D windowExtent_{};

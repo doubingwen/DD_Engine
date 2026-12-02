@@ -5,16 +5,19 @@
 
 #ifdef _WIN32
 #include "dd/platform/window.h"
+#include "dd/renderer/model_data.h"
 #include "dd/renderer/model_renderer.h"
 #include "dd/vulkan/win32_surface.h"
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -32,6 +35,29 @@ std::filesystem::path executableDirectory() {
         }
         path.resize(path.size() * 2);
     }
+}
+// 将模型的包围中心放到指定世界坐标，并统一其显示半径。
+dd_renderer::Matrix4 placement(const dd_renderer::ModelData& data,
+                               const std::array<float, 3>& position, float radius) {
+    const float scale = radius / data.radius;
+    return {
+        scale, 0, 0, 0,
+        0, scale, 0, 0,
+        0, 0, scale, 0,
+        position[0] - scale * data.center[0],
+        position[1] - scale * data.center[1],
+        position[2] - scale * data.center[2], 1,
+    };
+}
+
+void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice) {
+    const auto data = dd_renderer::loadObj(executableDirectory() / "assets/models/viking_room/viking_room.obj");
+    const auto room = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
+    scene.addObject(room, placement(data, {0.6f, -0.6f, 0.0f}, 0.7f));
+    scene.addObject(room, placement(data, {-0.6f, 0.6f, 0.0f}, 0.7f));
+    std::cout << "Viking Room: " << room->vertexCount() << " vertices, " << room->indexCount() / 3
+              << " triangles; texture " << room->material().diffuseTexturePath.filename()
+              << "; " << scene.objects().size() << " objects\n";
 }
 #endif
 
@@ -107,11 +133,9 @@ int main() {
 #ifdef _WIN32
         std::cout << "Presentation queue acquired (family " << device.presentQueueFamilyIndex()
                   << ", queue 0)\n";
-        const auto model = dd_renderer::loadObj(executableDirectory() / "assets/models/viking_room/viking_room.obj");
-        std::cout << "Viking Room: " << model.vertices.size() << " vertices, "
-                  << model.indices.size() / 3 << " triangles; texture " << model.texturePath.filename() << '\n';
-        dd_renderer::ModelRenderer renderer(device, physicalDevice.handle, surface.handle(), model);
-        dd_renderer::ModelCamera camera;
+        dd_renderer::Scene scene;
+        populateScene(scene, device, physicalDevice.handle);
+        dd_renderer::ModelRenderer renderer(device, physicalDevice.handle, surface.handle(), scene);
         std::cout << "Camera: hold right mouse and drag to look, WASD to move" << std::endl;
         window.show();
 
@@ -130,12 +154,13 @@ int main() {
             const std::chrono::duration<float> elapsed = now - lastFrame;
             lastFrame = now;
             const auto mouse = window.takeMouseLookDelta();
+            auto& camera = scene.activeCamera();
             camera.look(static_cast<float>(mouse.x), static_cast<float>(mouse.y));
             const float right = static_cast<float>(window.keyDown('D') - window.keyDown('A'));
             const float forward = static_cast<float>(window.keyDown('W') - window.keyDown('S'));
             // 拖动窗口或从调试断点继续时，限制单次位移。
             camera.move(right, forward, (std::min)(elapsed.count(), 0.1f));
-            const bool presented = renderer.draw({size.width, size.height}, camera);
+            const bool presented = renderer.draw({size.width, size.height});
             if (presented && !firstFramePresented) {
                 std::cout << "First textured model frame submitted for presentation" << std::endl;
                 firstFramePresented = true;

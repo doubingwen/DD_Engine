@@ -21,11 +21,17 @@ endforeach()
 add_library(dd_renderer STATIC
     include/dd/renderer/model_renderer.h
     include/dd/renderer/model.h
+    include/dd/renderer/model_data.h
+    include/dd/renderer/model_texture.h
     include/dd/renderer/model_camera.h
+    include/dd/renderer/scene.h
+    src/scene.cpp
     src/model_camera.cpp
     src/model.cpp
+    src/model_data.cpp
+    src/camera_gpu_resources.cpp
+    src/camera_gpu_resources.h
     src/model_texture.cpp
-    src/model_texture.h
     src/model_renderer.cpp
     ${model_shaders}
     ${model_shader_headers}

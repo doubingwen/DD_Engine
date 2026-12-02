@@ -18,11 +18,15 @@ public:
     UploadBuffer& operator=(const UploadBuffer&) = delete;
 
     [[nodiscard]] VkBuffer handle() const noexcept;
+    // 从偏移 0 写入；调用方须先等 GPU 完成对这块缓冲的上一次使用。
+    void write(std::span<const std::byte> data);
 
 private:
     void release() noexcept;
 
     VkDevice device_;
+    std::size_t size_;
+    bool hostCoherent_ = false;
     VkBuffer buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
 };

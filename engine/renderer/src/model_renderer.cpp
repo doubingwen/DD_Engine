@@ -1,9 +1,9 @@
 #include "dd/renderer/model_renderer.h"
 
+#include "camera_gpu_resources.h"
+#include "dd/renderer/model.h"
 #include "dd/vulkan/check_result.h"
-#include "model_texture.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -12,25 +12,7 @@ namespace dd_renderer {
 namespace {
 
 constexpr VkFormat depthFormat = VK_FORMAT_D16_UNORM;
-/// 每次绘制推送给顶点着色器的取景参数和相机位置，成员顺序与 model.vert 一致。
-struct ViewConstants {
-    std::array<float, 3> center;
-    float radius;
-    std::array<float, 3> cameraPosition;
-    float aspect;
-    std::array<float, 3> cameraForward;
-};
-static_assert(offsetof(ViewConstants, radius) == 12 && offsetof(ViewConstants, cameraPosition) == 16);
-static_assert(offsetof(ViewConstants, aspect) == 28 && offsetof(ViewConstants, cameraForward) == 32);
-constexpr VkPushConstantRange viewRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ViewConstants)};
-
-constexpr VkVertexInputBindingDescription vertexBindings[] = {
-    {.binding = 0, .stride = sizeof(ModelVertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
-};
-constexpr VkVertexInputAttributeDescription vertexAttributes[] = {
-    {.location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(ModelVertex, position)},
-    {.location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(ModelVertex, uv)},
-};
+constexpr VkPushConstantRange modelRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Matrix4)};
 
 constexpr std::uint32_t vertexCode[] = {
 #include "model.vert.inc"
@@ -44,12 +26,8 @@ constexpr std::uint32_t fragmentCode[] = {
 using dd_vulkan::checkVkResult;
 
 ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
-                             VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Model& model)
-    : device_(device), physicalDevice_(physicalDevice), surface_(surface),
-      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{model.vertices})),
-      indexBuffer_(device.handle(), physicalDevice, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                   std::as_bytes(std::span{model.indices})),
-      indexCount_(static_cast<std::uint32_t>(model.indices.size())), center_(model.center), radius_(model.radius) {
+                             VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Scene& scene)
+    : device_(device), physicalDevice_(physicalDevice), surface_(surface), scene_(scene) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -76,7 +54,8 @@ ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
             checkVkResult(vkCreateFence(handle, &fenceInfo, nullptr, &frame.submissionFinished), "vkCreateFence");
         }
 
-        texture_ = std::make_unique<ModelTexture>(device_, physicalDevice_, frames_.front().commands, model.texturePath);
+        cameraResources_ = std::make_unique<CameraGpuResources>(handle, physicalDevice_,
+            static_cast<std::uint32_t>(frames_.size()));
     } catch (...) {
         releaseFrameResources();
         throw;
@@ -101,7 +80,7 @@ void ModelRenderer::releaseFrameResources() noexcept {
 }
 
 void ModelRenderer::recordCommands(const FrameResources& frame, const dd_vulkan::SwapchainImage& image,
-                                   VkExtent2D extent, const ModelCamera& camera) const {
+                                   VkExtent2D extent, VkDescriptorSet cameraSet) const {
     checkVkResult(vkResetCommandBuffer(frame.commands, 0), "vkResetCommandBuffer");
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -178,21 +157,9 @@ void ModelRenderer::recordCommands(const FrameResources& frame, const dd_vulkan:
         .maxDepth = 1.0f,
     };
     const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
-    // 绑定到图形管线绑定点，后续 vkCmdDrawIndexed 使用这条管线。
-    vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
     vkCmdSetViewport(frame.commands, 0, 1, &viewport);
     vkCmdSetScissor(frame.commands, 0, 1, &scissor);
-    const VkBuffer buffer = vertexBuffer_.handle();
-    const VkDeviceSize bufferOffset = 0;
-    vkCmdBindVertexBuffers(frame.commands, 0, 1, &buffer, &bufferOffset);
-    // 从索引缓冲的第 0 字节开始，每个 uint32_t 选取绑定点 0 中的一个顶点。
-    vkCmdBindIndexBuffer(frame.commands, indexBuffer_.handle(), 0, VK_INDEX_TYPE_UINT32);
-
-    const VkDescriptorSet material = texture_->set();
-    vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->layout(), 0, 1, &material, 0, nullptr);
-    const ViewConstants view{center_, radius_, camera.position(), viewport.width / viewport.height, camera.forward()};
-    vkCmdPushConstants(frame.commands, pipeline_->layout(), viewRange.stageFlags, viewRange.offset, viewRange.size, &view);
-    vkCmdDrawIndexed(frame.commands, indexCount_, 1, 0, 0, 0);
+    drawObjects(frame.commands, cameraSet);
 
     vkCmdEndRendering(frame.commands);
 
@@ -206,7 +173,35 @@ void ModelRenderer::recordCommands(const FrameResources& frame, const dd_vulkan:
     checkVkResult(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer");
 }
 
-bool ModelRenderer::draw(VkExtent2D windowExtent, const ModelCamera& camera) {
+void ModelRenderer::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet) const {
+    const auto objects = scene_.objects();
+    if (objects.empty()) return;
+
+    const VkPipelineLayout layout = pipeline_->layout();
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
+    // set 1 是本帧相机，所有物体共享。
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &cameraSet, 0, nullptr);
+
+    const Model* boundModel = nullptr;
+    for (const auto& object : objects) {
+        const Model& model = *object.model;
+        if (boundModel != &model) {
+            // 换模型时绑定顶点、索引和材质（set 0）。相邻实例复用这些绑定。
+            const VkBuffer vertices = model.vertexBuffer();
+            const VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(commands, 0, 1, &vertices, &offset);
+            vkCmdBindIndexBuffer(commands, model.indexBuffer(), 0, VK_INDEX_TYPE_UINT32);
+            const VkDescriptorSet materialSet = model.texture().set();
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &materialSet, 0, nullptr);
+            boundModel = &model;
+        }
+        vkCmdPushConstants(commands, layout, modelRange.stageFlags, modelRange.offset,
+                           modelRange.size, object.modelMatrix.data());
+        vkCmdDrawIndexed(commands, model.indexCount(), 1, 0, 0, 0);
+    }
+}
+
+bool ModelRenderer::draw(VkExtent2D windowExtent) {
     if (windowExtent.width == 0 || windowExtent.height == 0) {
         return false;
     }
@@ -241,11 +236,13 @@ bool ModelRenderer::draw(VkExtent2D windowExtent, const ModelCamera& camera) {
         frame.depth = std::make_unique<dd_vulkan::Image>(handle, physicalDevice_, extent, depthFormat,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     }
-    if (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat()) {
-        const VkDescriptorSetLayout materialLayout = texture_->layout();
+    const auto objects = scene_.objects();
+    if (!objects.empty() && (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat())) {
+        // 所有 ModelTexture 的 set 0 布局相同，场景中的模型共用这条管线。
+        const VkDescriptorSetLayout setLayouts[] = {objects.front().model->texture().layout(), cameraResources_->layout()};
         pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
-            handle, swapchain_->colorFormat(), vertexCode, fragmentCode, vertexBindings, vertexAttributes,
-            std::span{&viewRange, 1}, std::span{&materialLayout, 1}, depthFormat);
+            handle, swapchain_->colorFormat(), vertexCode, fragmentCode,
+            Model::modelVertexBindings, Model::modelVertexAttributes, std::span{&modelRange, 1}, setLayouts, depthFormat);
     }
 
     std::uint32_t imageIndex = 0;
@@ -265,7 +262,10 @@ bool ModelRenderer::draw(VkExtent2D windowExtent, const ModelCamera& camera) {
         checkVkResult(acquireResult, "vkAcquireNextImageKHR");
     }
     const auto& image = swapchain_->image(imageIndex);
-    recordCommands(frame, image, extent, camera);
+    // 当前帧槽的 fence 已完成，可安全更新 V 和 P。投影使用实际交换链尺寸。
+    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    const VkDescriptorSet cameraSet = cameraResources_->update(frameIndex_, scene_.activeCamera(), aspect);
+    recordCommands(frame, image, extent, cameraSet);
     //描述这个信号量提交时怎么用
     const VkSemaphoreSubmitInfo imageReady{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,

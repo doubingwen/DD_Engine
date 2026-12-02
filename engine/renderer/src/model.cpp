@@ -1,70 +1,36 @@
 #include "dd/renderer/model.h"
+#include "dd/renderer/model_data.h"
 
-#define TINYOBJLOADER_IMPLEMENTATION
-#include <tiny_obj_loader.h>
-
-#include <algorithm>
-#include <cmath>
 #include <limits>
-#include <map>
+#include <span>
 #include <stdexcept>
 
 namespace dd_renderer {
+namespace {
 
-Model loadObj(const std::filesystem::path& path) {
-    tinyobj::ObjReader reader;
-    if (!reader.ParseFromFile(path.string())) {
-        throw std::runtime_error("Could not read OBJ " + path.string() + ": " + reader.Error());
+std::uint32_t drawIndexCount(std::size_t count) {
+    if (count > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::length_error("Model exceeds the index count supported by vkCmdDrawIndexed");
     }
-    const auto& attributes = reader.GetAttrib();
-    const auto& materials = reader.GetMaterials();
-    Model model;
-    std::map<std::pair<int, int>, std::uint32_t> vertexIndices;
-    for (const auto& shape : reader.GetShapes()) {
-        for (const int id : shape.mesh.material_ids) {
-            if (id < 0 || static_cast<std::size_t>(id) >= materials.size() || materials[id].diffuse_texname.empty()) {
-                throw std::runtime_error("OBJ requires a diffuse texture: " + path.string());
-            }
-            const auto texture = path.parent_path() / materials[id].diffuse_texname;
-            if (!model.texturePath.empty() && texture != model.texturePath) {
-                throw std::runtime_error("This renderer supports a single diffuse texture");
-            }
-            model.texturePath = texture;
-        }
-        for (const auto& corner : shape.mesh.indices) {
-            const int pos = corner.vertex_index;
-            const int uv = corner.texcoord_index;
-            if (pos < 0 || static_cast<std::size_t>(pos) >= attributes.vertices.size() / 3 ||
-                uv < 0 || static_cast<std::size_t>(uv) >= attributes.texcoords.size() / 2) {
-                throw std::runtime_error("Missing or invalid OBJ position/UV index");
-            }
-            const auto [it, added] = vertexIndices.try_emplace({pos, uv}, static_cast<std::uint32_t>(model.vertices.size()));
-            if (added) {
-                const auto* p = &attributes.vertices[static_cast<std::size_t>(pos) * 3];
-                const auto* t = &attributes.texcoords[static_cast<std::size_t>(uv) * 2];
-                // OBJ 的 V 从下往上，PNG 解码后首行在顶部。
-                model.vertices.push_back({{p[0], p[1], p[2]}, {t[0], 1.0f - t[1]}});
-            }
-            model.indices.push_back(it->second);
-        }
-    }
-    if (model.vertices.empty() || model.texturePath.empty() ||
-        model.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
-        throw std::runtime_error("Invalid textured OBJ mesh: " + path.string());
-    }
-    for (int axis = 0; axis < 3; ++axis) {
-        const auto [lo, hi] = std::minmax_element(model.vertices.begin(), model.vertices.end(),
-            [axis](const auto& a, const auto& b) { return a.position[axis] < b.position[axis]; });
-        model.center[axis] = (lo->position[axis] + hi->position[axis]) * 0.5f;
-    }
-    for (const auto& v : model.vertices) {
-        model.radius = std::max(model.radius, std::hypot(v.position[0] - model.center[0],
-            v.position[1] - model.center[1], v.position[2] - model.center[2]));
-    }
-    if (!(model.radius > 0)) {
-        throw std::runtime_error("Degenerate OBJ mesh");
-    }
-    return model;
+    return static_cast<std::uint32_t>(count);
 }
+
+} // namespace
+
+Model::Model(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, const ModelData& data)
+    : material_(data.material), vertexCount_(data.vertices.size()),
+      indexCount_(drawIndexCount(data.indices.size())),
+      vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{data.vertices})),
+      indexBuffer_(device.handle(), physicalDevice, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                   std::as_bytes(std::span{data.indices})),
+      texture_(device, physicalDevice, material_.diffuseTexturePath) {
+}
+
+VkBuffer Model::vertexBuffer() const noexcept { return vertexBuffer_.handle(); }
+VkBuffer Model::indexBuffer() const noexcept { return indexBuffer_.handle(); }
+std::size_t Model::vertexCount() const noexcept { return vertexCount_; }
+std::uint32_t Model::indexCount() const noexcept { return indexCount_; }
+const Material& Model::material() const noexcept { return material_; }
+const ModelTexture& Model::texture() const noexcept { return texture_; }
 
 } // namespace dd_renderer

@@ -30,7 +30,8 @@ std::uint32_t chooseUploadMemory(const VkPhysicalDeviceMemoryProperties& propert
 } // namespace
 
 UploadBuffer::UploadBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
-                           VkBufferUsageFlags usage, std::span<const std::byte> data) : device_(device) {
+                           VkBufferUsageFlags usage, std::span<const std::byte> data)
+    : device_(device), size_(data.size_bytes()) {
     if (data.empty()) {
         throw std::invalid_argument("Upload buffer requires data");
     }
@@ -62,22 +63,8 @@ UploadBuffer::UploadBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
         memory_ = memory;
         checkVkResult(vkBindBufferMemory(device_, buffer_, memory_, 0), "vkBindBufferMemory");
 
-		//CPU端创建指针来接受映射的内存
-        void* mapped = nullptr;
-        checkVkResult(vkMapMemory(device_, memory_, 0, VK_WHOLE_SIZE, 0, &mapped), "vkMapMemory");
-		//CPU进行数据拷贝到GPU映射的内存中
-        std::memcpy(mapped, data.data(), data.size_bytes());
-        //进行flush防止数据写入CPU缓存中
-        if (!(properties.memoryTypes[memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
-            const VkMappedMemoryRange range{
-                .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-                .memory = memory_,
-                .offset = 0,
-                .size = VK_WHOLE_SIZE,
-            };
-            checkVkResult(vkFlushMappedMemoryRanges(device_, 1, &range), "vkFlushMappedMemoryRanges");
-        }
-        vkUnmapMemory(device_, memory_);
+        hostCoherent_ = (properties.memoryTypes[memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+        write(data);
     } catch (...) {
         release();
         throw;
@@ -86,6 +73,25 @@ UploadBuffer::UploadBuffer(VkDevice device, VkPhysicalDevice physicalDevice,
 
 UploadBuffer::~UploadBuffer() {
     release();
+}
+
+void UploadBuffer::write(std::span<const std::byte> data) {
+    if (data.size_bytes() > size_) throw std::length_error("Upload exceeds buffer size");
+    if (data.empty()) return;
+    // CPU端创建指针来接受映射的内存
+    void* mapped = nullptr;
+    checkVkResult(vkMapMemory(device_, memory_, 0, VK_WHOLE_SIZE, 0, &mapped), "vkMapMemory");
+    // CPU进行数据拷贝到GPU映射的内存中
+    std::memcpy(mapped, data.data(), data.size_bytes());
+    VkResult result = VK_SUCCESS;
+    if (!hostCoherent_) {
+        const VkMappedMemoryRange range{
+            .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = memory_, .offset = 0, .size = VK_WHOLE_SIZE,
+        };
+        result = vkFlushMappedMemoryRanges(device_, 1, &range);
+    }
+    vkUnmapMemory(device_, memory_);
+    checkVkResult(result, "vkFlushMappedMemoryRanges");
 }
 
 void UploadBuffer::release() noexcept {

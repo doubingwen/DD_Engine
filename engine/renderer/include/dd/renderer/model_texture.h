@@ -12,7 +12,7 @@ namespace dd_renderer {
 class ModelTexture {
 public:
     ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
-                 VkCommandBuffer commands, const std::filesystem::path& file);
+                 const std::filesystem::path& file);
     ~ModelTexture();
     ModelTexture(const ModelTexture&) = delete;
     ModelTexture& operator=(const ModelTexture&) = delete;

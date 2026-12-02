@@ -1,0 +1,18 @@
+#include "dd/renderer/scene.h"
+
+#include <stdexcept>
+#include <utility>
+
+namespace dd_renderer {
+
+void Scene::addObject(std::shared_ptr<const Model> model, const Matrix4& modelMatrix) {
+    if (!model) throw std::invalid_argument("A scene object requires a model");
+    objects_.push_back({std::move(model), modelMatrix});
+}
+
+std::span<const SceneObject> Scene::objects() const noexcept { return objects_; }
+
+ModelCamera& Scene::activeCamera() noexcept { return camera_; }
+const ModelCamera& Scene::activeCamera() const noexcept { return camera_; }
+
+} // namespace dd_renderer
