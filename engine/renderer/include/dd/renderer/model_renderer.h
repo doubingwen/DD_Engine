@@ -6,7 +6,10 @@
 #include "dd/vulkan/vertex_buffer.h"
 
 #include "dd/renderer/model.h"
+#include "dd/renderer/model_camera.h"
 #include "dd/vulkan/image.h"
+#include <array>
+#include <cstddef>
 #include <memory>
 
 namespace dd_renderer {
@@ -23,10 +26,19 @@ public:
     ModelRenderer& operator=(const ModelRenderer&) = delete;
 
     // Returns true when a frame has been accepted for presentation.
-    [[nodiscard]] bool draw(VkExtent2D windowExtent);
+    [[nodiscard]] bool draw(VkExtent2D windowExtent, const ModelCamera& camera = {});
 
 private:
-    void recordCommands(const dd_vulkan::SwapchainImage& image, VkExtent2D extent) const;
+    /// 一帧独占的资源。提交完成后，CPU 才能再次录制该命令缓冲并复用深度图。
+    struct FrameResources {
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkSemaphore imageAvailable = VK_NULL_HANDLE;
+        VkFence submissionFinished = VK_NULL_HANDLE;
+        std::unique_ptr<dd_vulkan::Image> depth;
+    };
+
+    void recordCommands(const FrameResources& frame, const dd_vulkan::SwapchainImage& image,
+                        VkExtent2D extent, const ModelCamera& camera) const;
     void releaseFrameResources() noexcept;
 
     const dd_vulkan::Device& device_;
@@ -38,14 +50,12 @@ private:
     std::array<float, 3> center_;
     float radius_;
     std::unique_ptr<ModelTexture> texture_;
-    std::unique_ptr<dd_vulkan::Image> depth_;
     std::unique_ptr<dd_vulkan::Swapchain> swapchain_;
     std::unique_ptr<dd_vulkan::GraphicsPipeline> pipeline_;
     VkExtent2D windowExtent_{};
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
-    VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
-    VkSemaphore imageAvailable_ = VK_NULL_HANDLE;
-    VkFence renderFinished_ = VK_NULL_HANDLE;
+    std::array<FrameResources, 2> frames_{};
+    std::size_t frameIndex_ = 0;
 };
 
 } // namespace dd_renderer

@@ -1,6 +1,8 @@
 #include "dd/platform/window.h"
 
+#include <windowsx.h>
 #include <system_error>
+#include <utility>
 
 namespace dd_platform {
 namespace {
@@ -9,7 +11,42 @@ namespace {
     throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), operation);
 }
 
-LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+} // namespace
+
+LRESULT CALLBACK Window::windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_NCCREATE) {
+        const auto* creation = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(creation->lpCreateParams));
+    }
+    auto* self = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (self) {
+        if (message == WM_RBUTTONDOWN) {
+            SetCapture(window);
+            self->mouseLooking_ = GetCapture() == window;
+            self->lastMouse_ = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            return 0;
+        }
+        if (message == WM_MOUSEMOVE && self->mouseLooking_) {
+            const POINT current{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            self->mouseLookDelta_.x += current.x - self->lastMouse_.x;
+            self->mouseLookDelta_.y += current.y - self->lastMouse_.y;
+            self->lastMouse_ = current;
+            return 0;
+        }
+        if (message == WM_RBUTTONUP || message == WM_CANCELMODE || message == WM_CAPTURECHANGED) {
+            self->mouseLooking_ = false;
+            if (message != WM_CAPTURECHANGED && GetCapture() == window) ReleaseCapture();
+        }
+        if ((message == WM_KEYDOWN || message == WM_KEYUP) && wParam < self->keys_.size()) {
+            self->keys_[wParam] = message == WM_KEYDOWN;
+        }
+        if (message == WM_KILLFOCUS || (message == WM_SIZE && wParam == SIZE_MINIMIZED)) {
+            self->keys_.fill(false);
+            self->mouseLooking_ = false;
+            self->mouseLookDelta_ = {};
+            if (GetCapture() == window) ReleaseCapture();
+        }
+    }
     if (message == WM_CLOSE) {
         // The window stays alive until the application releases its Vulkan surface.
         PostQuitMessage(0);
@@ -22,10 +59,12 @@ LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARA
     return DefWindowProcW(window, message, wParam, lParam);
 }
 
-ATOM registerWindowClass(HINSTANCE module) {
-    static const ATOM windowClass = [module] {
+namespace {
+
+ATOM registerWindowClass(HINSTANCE module, WNDPROC procedure) {
+    static const ATOM windowClass = [module, procedure] {
         const WNDCLASSW classInfo{
-            .lpfnWndProc = windowProcedure,
+            .lpfnWndProc = procedure,
             .hInstance = module,
             .hCursor = LoadCursorW(nullptr, IDC_ARROW),
             .lpszClassName = L"DD_EngineWindow",
@@ -46,10 +85,10 @@ Window::Window(const wchar_t* title) : module_(GetModuleHandleW(nullptr)) {
         throwLastError("GetModuleHandleW");
     }
 
-    const ATOM windowClass = registerWindowClass(module_);
+    const ATOM windowClass = registerWindowClass(module_, windowProcedure);
     window_ = CreateWindowExW(
         0, MAKEINTATOM(windowClass), title, WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 960, 540, nullptr, nullptr, module_, nullptr);
+        CW_USEDEFAULT, CW_USEDEFAULT, 960, 540, nullptr, nullptr, module_, this);
     if (!window_) {
         throwLastError("CreateWindowExW");
     }
@@ -78,6 +117,14 @@ WindowSize Window::clientSize() const {
     }
     return {static_cast<std::uint32_t>(area.right - area.left),
             static_cast<std::uint32_t>(area.bottom - area.top)};
+}
+
+bool Window::keyDown(unsigned char virtualKey) const noexcept {
+    return keys_[virtualKey];
+}
+
+POINT Window::takeMouseLookDelta() noexcept {
+    return std::exchange(mouseLookDelta_, POINT{});
 }
 
 bool Window::pollEvents() const {

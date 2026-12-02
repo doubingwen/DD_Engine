@@ -9,6 +9,8 @@
 #include "dd/vulkan/win32_surface.h"
 #endif
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
@@ -71,7 +73,7 @@ int main() {
                   << version.major << '.' << version.minor << '.' << version.patch << '\n';
 
 #ifdef _WIN32
-        const dd_platform::Window window(L"DD_Engine Sandbox");
+        dd_platform::Window window(L"DD_Engine Sandbox");
         const dd_vulkan::Instance instance(
             enableValidation, dd_vulkan::Win32Surface::requiredInstanceExtensions());
 #else
@@ -109,17 +111,31 @@ int main() {
         std::cout << "Viking Room: " << model.vertices.size() << " vertices, "
                   << model.indices.size() / 3 << " triangles; texture " << model.texturePath.filename() << '\n';
         dd_renderer::ModelRenderer renderer(device, physicalDevice.handle, surface.handle(), model);
+        dd_renderer::ModelCamera camera;
+        std::cout << "Camera: hold right mouse and drag to look, WASD to move" << std::endl;
         window.show();
 
         bool firstFramePresented = false;
+        using Clock = std::chrono::steady_clock;
+        auto lastFrame = Clock::now();
         while (window.pollEvents()) {
             const auto size = window.clientSize();
             if (size.width == 0 || size.height == 0) {
                 window.waitForEvents();
+                lastFrame = Clock::now();
                 continue;
             }
 
-            const bool presented = renderer.draw({size.width, size.height});
+            const auto now = Clock::now();
+            const std::chrono::duration<float> elapsed = now - lastFrame;
+            lastFrame = now;
+            const auto mouse = window.takeMouseLookDelta();
+            camera.look(static_cast<float>(mouse.x), static_cast<float>(mouse.y));
+            const float right = static_cast<float>(window.keyDown('D') - window.keyDown('A'));
+            const float forward = static_cast<float>(window.keyDown('W') - window.keyDown('S'));
+            // 拖动窗口或从调试断点继续时，限制单次位移。
+            camera.move(right, forward, (std::min)(elapsed.count(), 0.1f));
+            const bool presented = renderer.draw({size.width, size.height}, camera);
             if (presented && !firstFramePresented) {
                 std::cout << "First textured model frame submitted for presentation" << std::endl;
                 firstFramePresented = true;

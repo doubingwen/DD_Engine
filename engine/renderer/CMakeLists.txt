@@ -21,6 +21,8 @@ endforeach()
 add_library(dd_renderer STATIC
     include/dd/renderer/model_renderer.h
     include/dd/renderer/model.h
+    include/dd/renderer/model_camera.h
+    src/model_camera.cpp
     src/model.cpp
     src/model_texture.cpp
     src/model_texture.h

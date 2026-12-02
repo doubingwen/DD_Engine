@@ -97,6 +97,7 @@ Swapchain::Swapchain(const Device& device, VkPhysicalDevice physicalDevice,
             },
             "vkGetSwapchainImagesKHR");
         images_.resize(handles.size());
+        const VkSemaphoreCreateInfo semaphoreInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         for (std::size_t index = 0; index < handles.size(); ++index) {
             auto& image = images_[index];
             image.handle = handles[index];
@@ -112,6 +113,7 @@ Swapchain::Swapchain(const Device& device, VkPhysicalDevice physicalDevice,
                 },
             };
             checkVkResult(vkCreateImageView(device_, &viewInfo, nullptr, &image.view), "vkCreateImageView");
+            checkVkResult(vkCreateSemaphore(device_, &semaphoreInfo, nullptr, &image.readyForPresent), "vkCreateSemaphore(present)");
         }
     } catch (...) {
         release();
@@ -125,6 +127,7 @@ Swapchain::~Swapchain() {
 
 void Swapchain::release() noexcept {
     for (const auto& image : images_) {
+        vkDestroySemaphore(device_, image.readyForPresent, nullptr);
         vkDestroyImageView(device_, image.view, nullptr);
     }
     vkDestroySwapchainKHR(device_, swapchain_, nullptr);

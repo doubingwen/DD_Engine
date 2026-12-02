@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <array>
 #include <cstdint>
 
 namespace dd_platform {
@@ -24,11 +25,18 @@ public:
     [[nodiscard]] HWND handle() const noexcept;
     [[nodiscard]] HINSTANCE module() const noexcept;
     [[nodiscard]] WindowSize clientSize() const;
+    [[nodiscard]] bool keyDown(unsigned char virtualKey) const noexcept;
+    [[nodiscard]] POINT takeMouseLookDelta() noexcept;
     [[nodiscard]] bool pollEvents() const;
     void show() const;
     void waitForEvents() const;
 
 private:
+    static LRESULT CALLBACK windowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    mutable std::array<bool, 256> keys_{};
+    mutable bool mouseLooking_ = false;
+    mutable POINT lastMouse_{};
+    mutable POINT mouseLookDelta_{};
     HINSTANCE module_ = nullptr;
     HWND window_ = nullptr;
 };

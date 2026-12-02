@@ -12,13 +12,16 @@ namespace dd_renderer {
 namespace {
 
 constexpr VkFormat depthFormat = VK_FORMAT_D16_UNORM;
-/// 传给顶点着色器的推送常量，用模型中心、半径和视口宽高比计算固定视角下的顶点位置。
+/// 每次绘制推送给顶点着色器的取景参数和相机位置，成员顺序与 model.vert 一致。
 struct ViewConstants {
     std::array<float, 3> center;
     float radius;
+    std::array<float, 3> cameraPosition;
     float aspect;
+    std::array<float, 3> cameraForward;
 };
-static_assert(offsetof(ViewConstants, radius) == 12 && offsetof(ViewConstants, aspect) == 16);
+static_assert(offsetof(ViewConstants, radius) == 12 && offsetof(ViewConstants, cameraPosition) == 16);
+static_assert(offsetof(ViewConstants, aspect) == 28 && offsetof(ViewConstants, cameraForward) == 32);
 constexpr VkPushConstantRange viewRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ViewConstants)};
 
 constexpr VkVertexInputBindingDescription vertexBindings[] = {
@@ -62,15 +65,18 @@ ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
             .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
             .commandBufferCount = 1,
         };
-        checkVkResult(vkAllocateCommandBuffers(handle, &bufferInfo, &commandBuffer_), "vkAllocateCommandBuffers");
-
-        texture_ = std::make_unique<ModelTexture>(device_, physicalDevice_, commandBuffer_, model.texturePath);
-
         const VkSemaphoreCreateInfo semaphoreInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        checkVkResult(vkCreateSemaphore(handle, &semaphoreInfo, nullptr, &imageAvailable_), "vkCreateSemaphore");
+        const VkFenceCreateInfo fenceInfo{
+            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            .flags = VK_FENCE_CREATE_SIGNALED_BIT, // 第一次使用时，这套资源已空闲。
+        };
+        for (auto& frame : frames_) {
+            checkVkResult(vkAllocateCommandBuffers(handle, &bufferInfo, &frame.commands), "vkAllocateCommandBuffers");
+            checkVkResult(vkCreateSemaphore(handle, &semaphoreInfo, nullptr, &frame.imageAvailable), "vkCreateSemaphore(acquire)");
+            checkVkResult(vkCreateFence(handle, &fenceInfo, nullptr, &frame.submissionFinished), "vkCreateFence");
+        }
 
-        const VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        checkVkResult(vkCreateFence(handle, &fenceInfo, nullptr, &renderFinished_), "vkCreateFence");
+        texture_ = std::make_unique<ModelTexture>(device_, physicalDevice_, frames_.front().commands, model.texturePath);
     } catch (...) {
         releaseFrameResources();
         throw;
@@ -86,19 +92,22 @@ ModelRenderer::~ModelRenderer() {
 
 void ModelRenderer::releaseFrameResources() noexcept {
     const VkDevice handle = device_.handle();
-    vkDestroyFence(handle, renderFinished_, nullptr);
-    vkDestroySemaphore(handle, imageAvailable_, nullptr);
-    // Destroying the pool also frees its command buffer.
+    for (const auto& frame : frames_) {
+        vkDestroyFence(handle, frame.submissionFinished, nullptr);
+        vkDestroySemaphore(handle, frame.imageAvailable, nullptr);
+    }
+    // 销毁命令池会释放两套帧资源的命令缓冲。
     vkDestroyCommandPool(handle, commandPool_, nullptr);
 }
 
-void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExtent2D extent) const {
-    checkVkResult(vkResetCommandBuffer(commandBuffer_, 0), "vkResetCommandBuffer");
+void ModelRenderer::recordCommands(const FrameResources& frame, const dd_vulkan::SwapchainImage& image,
+                                   VkExtent2D extent, const ModelCamera& camera) const {
+    checkVkResult(vkResetCommandBuffer(frame.commands, 0), "vkResetCommandBuffer");
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    checkVkResult(vkBeginCommandBuffer(commandBuffer_, &beginInfo), "vkBeginCommandBuffer");
+    checkVkResult(vkBeginCommandBuffer(frame.commands, &beginInfo), "vkBeginCommandBuffer");
 
     VkImageMemoryBarrier2 barrier{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
@@ -122,7 +131,7 @@ void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExt
         .pImageMemoryBarriers = &barrier,
     };
     // The whole image is cleared, so the previous contents can be discarded.
-    vkCmdPipelineBarrier2(commandBuffer_, &dependency);
+    vkCmdPipelineBarrier2(frame.commands, &dependency);
 
     const VkRenderingAttachmentInfo colorAttachment{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -132,7 +141,7 @@ void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExt
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .clearValue = {.color = {.float32 = {0.018f, 0.08f, 0.28f, 1.0f}}},
     };
-    // 上一帧已通过 fence 完成。每帧清除深度，旧内容可丢弃。
+    // 这个帧槽上一次提交已完成；另一帧使用自己的深度图。
     const VkImageMemoryBarrier2 depthBarrier{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
@@ -141,13 +150,13 @@ void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExt
         .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = depth_->handle(), .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .levelCount = 1, .layerCount = 1},
+        .image = frame.depth->handle(), .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .levelCount = 1, .layerCount = 1},
     };
     const VkDependencyInfo depthDependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
         .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &depthBarrier};
-    vkCmdPipelineBarrier2(commandBuffer_, &depthDependency);
+    vkCmdPipelineBarrier2(frame.commands, &depthDependency);
     const VkRenderingAttachmentInfo depthAttachment{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = depth_->view(),
+        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = frame.depth->view(),
         .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .clearValue = {.depthStencil = {.depth = 1.0f}},
@@ -160,7 +169,7 @@ void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExt
         .pColorAttachments = &colorAttachment,
         .pDepthAttachment = &depthAttachment,
     };
-    vkCmdBeginRendering(commandBuffer_, &rendering);
+    vkCmdBeginRendering(frame.commands, &rendering);
 
     const VkViewport viewport{
         .width = static_cast<float>(extent.width),
@@ -170,34 +179,34 @@ void ModelRenderer::recordCommands(const dd_vulkan::SwapchainImage& image, VkExt
     };
     const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
     // 绑定到图形管线绑定点，后续 vkCmdDrawIndexed 使用这条管线。
-    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
-    vkCmdSetViewport(commandBuffer_, 0, 1, &viewport);
-    vkCmdSetScissor(commandBuffer_, 0, 1, &scissor);
+    vkCmdBindPipeline(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
+    vkCmdSetViewport(frame.commands, 0, 1, &viewport);
+    vkCmdSetScissor(frame.commands, 0, 1, &scissor);
     const VkBuffer buffer = vertexBuffer_.handle();
     const VkDeviceSize bufferOffset = 0;
-    vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &buffer, &bufferOffset);
+    vkCmdBindVertexBuffers(frame.commands, 0, 1, &buffer, &bufferOffset);
     // 从索引缓冲的第 0 字节开始，每个 uint32_t 选取绑定点 0 中的一个顶点。
-    vkCmdBindIndexBuffer(commandBuffer_, indexBuffer_.handle(), 0, VK_INDEX_TYPE_UINT32);
+    vkCmdBindIndexBuffer(frame.commands, indexBuffer_.handle(), 0, VK_INDEX_TYPE_UINT32);
 
     const VkDescriptorSet material = texture_->set();
-    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->layout(), 0, 1, &material, 0, nullptr);
-    const ViewConstants view{center_, radius_, viewport.width / viewport.height};
-    vkCmdPushConstants(commandBuffer_, pipeline_->layout(), viewRange.stageFlags, viewRange.offset, viewRange.size, &view);
-    vkCmdDrawIndexed(commandBuffer_, indexCount_, 1, 0, 0, 0);
+    vkCmdBindDescriptorSets(frame.commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->layout(), 0, 1, &material, 0, nullptr);
+    const ViewConstants view{center_, radius_, camera.position(), viewport.width / viewport.height, camera.forward()};
+    vkCmdPushConstants(frame.commands, pipeline_->layout(), viewRange.stageFlags, viewRange.offset, viewRange.size, &view);
+    vkCmdDrawIndexed(frame.commands, indexCount_, 1, 0, 0, 0);
 
-    vkCmdEndRendering(commandBuffer_);
+    vkCmdEndRendering(frame.commands);
 
     barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
     barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
     barrier.dstAccessMask = 0;
     barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkCmdPipelineBarrier2(commandBuffer_, &dependency);
+    vkCmdPipelineBarrier2(frame.commands, &dependency);
 
-    checkVkResult(vkEndCommandBuffer(commandBuffer_), "vkEndCommandBuffer");
+    checkVkResult(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer");
 }
 
-bool ModelRenderer::draw(VkExtent2D windowExtent) {
+bool ModelRenderer::draw(VkExtent2D windowExtent, const ModelCamera& camera) {
     if (windowExtent.width == 0 || windowExtent.height == 0) {
         return false;
     }
@@ -223,9 +232,13 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
         return false;
     }
 
+    auto& frame = frames_[frameIndex_];
+    // 只等即将复用的帧槽。另一套帧资源仍可在 GPU 上执行。
+    checkVkResult(vkWaitForFences(handle, 1, &frame.submissionFinished, VK_TRUE,
+                                  std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences");
     const auto extent = swapchain_->extent();
-    if (!depth_ || depth_->extent().width != extent.width || depth_->extent().height != extent.height) {
-        depth_ = std::make_unique<dd_vulkan::Image>(handle, physicalDevice_, extent, depthFormat,
+    if (!frame.depth || frame.depth->extent().width != extent.width || frame.depth->extent().height != extent.height) {
+        frame.depth = std::make_unique<dd_vulkan::Image>(handle, physicalDevice_, extent, depthFormat,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
     }
     if (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat()) {
@@ -239,7 +252,7 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
 	//50毫秒超时，防止GPU长时间阻塞，超时后返回false不渲染本振
     constexpr std::uint64_t acquireTimeoutNanoseconds = 50'000'000;
     const VkResult acquireResult = vkAcquireNextImageKHR(
-        handle, swapchainHandle, acquireTimeoutNanoseconds, imageAvailable_, VK_NULL_HANDLE, &imageIndex);
+        handle, swapchainHandle, acquireTimeoutNanoseconds, frame.imageAvailable, VK_NULL_HANDLE, &imageIndex);
     if (acquireResult == VK_TIMEOUT || acquireResult == VK_NOT_READY) {
         return false;
     }
@@ -251,17 +264,23 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
     if (acquireResult != VK_SUBOPTIMAL_KHR) {
         checkVkResult(acquireResult, "vkAcquireNextImageKHR");
     }
-	//记录命令，选择交换链图像，清除颜色，提交命令，等待GPU完成，提交交换链图像显示
-    recordCommands(swapchain_->image(imageIndex), swapchain_->extent());
+    const auto& image = swapchain_->image(imageIndex);
+    recordCommands(frame, image, extent, camera);
     //描述这个信号量提交时怎么用
     const VkSemaphoreSubmitInfo imageReady{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-        .semaphore = imageAvailable_,
+        .semaphore = frame.imageAvailable,
         .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+    };
+    // 按图像索引选择信号量，直到同一张图再次获取后才复用。
+    const VkSemaphoreSubmitInfo renderDone{
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+        .semaphore = image.readyForPresent,
+        .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
     };
     const VkCommandBufferSubmitInfo commands{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-        .commandBuffer = commandBuffer_,
+        .commandBuffer = frame.commands,
     };
     const VkSubmitInfo2 submitInfo{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
@@ -269,17 +288,19 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
         .pWaitSemaphoreInfos = &imageReady,
         .commandBufferInfoCount = 1,
         .pCommandBufferInfos = &commands,
+        .signalSemaphoreInfoCount = 1,
+        .pSignalSemaphoreInfos = &renderDone,
     };
-    checkVkResult(vkResetFences(handle, 1, &renderFinished_), "vkResetFences");
-    checkVkResult(vkQueueSubmit2(device_.graphicsQueue(), 1, &submitInfo, renderFinished_), "vkQueueSubmit2");
+    // 取图超时或交换链过期会提前返回，确定要提交时才重置栅栏。
+    checkVkResult(vkResetFences(handle, 1, &frame.submissionFinished), "vkResetFences");
+    checkVkResult(vkQueueSubmit2(device_.graphicsQueue(), 1, &submitInfo, frame.submissionFinished), "vkQueueSubmit2");
+    frameIndex_ = (frameIndex_ + 1) % frames_.size();
 
-    // This first renderer completes the GPU submission before calling present.
-    checkVkResult(vkWaitForFences(handle, 1, &renderFinished_, VK_TRUE,
-                                  std::numeric_limits<std::uint64_t>::max()),
-                  "vkWaitForFences");
-	//给交互链提交命令，告诉交换链图像已经准备好显示了
+    // 呈现队列等待绘制完成信号量，CPU 可以继续准备下一帧。
     const VkPresentInfoKHR presentInfo{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = &image.readyForPresent,
         .swapchainCount = 1,
         .pSwapchains = &swapchainHandle,
         .pImageIndices = &imageIndex,
