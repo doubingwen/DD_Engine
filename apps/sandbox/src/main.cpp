@@ -8,6 +8,7 @@
 #include "dd/renderer/model_data.h"
 #include "dd/renderer/model_renderer.h"
 #include "dd/vulkan/win32_surface.h"
+#include <format>
 #endif
 
 #include <algorithm>
@@ -99,7 +100,8 @@ int main() {
                   << version.major << '.' << version.minor << '.' << version.patch << '\n';
 
 #ifdef _WIN32
-        dd_platform::Window window(L"DD_Engine Sandbox");
+        constexpr wchar_t windowTitle[] = L"DD_Engine Sandbox";
+        dd_platform::Window window(windowTitle);
         const dd_vulkan::Instance instance(
             enableValidation, dd_vulkan::Win32Surface::requiredInstanceExtensions());
 #else
@@ -142,11 +144,15 @@ int main() {
         bool firstFramePresented = false;
         using Clock = std::chrono::steady_clock;
         auto lastFrame = Clock::now();
+        auto fpsSampleStart = lastFrame;
+        unsigned presentedFrames = 0;
         while (window.pollEvents()) {
             const auto size = window.clientSize();
             if (size.width == 0 || size.height == 0) {
                 window.waitForEvents();
                 lastFrame = Clock::now();
+                fpsSampleStart = lastFrame;
+                presentedFrames = 0;
                 continue;
             }
 
@@ -161,8 +167,18 @@ int main() {
             // 拖动窗口或从调试断点继续时，限制单次位移。
             camera.move(right, forward, (std::min)(elapsed.count(), 0.1f));
             const bool presented = renderer.draw({size.width, size.height});
+            if (presented) ++presentedFrames;
+            const auto sampleEnd = Clock::now();
+            const std::chrono::duration<double> sampleDuration = sampleEnd - fpsSampleStart;
+            if (sampleDuration >= std::chrono::seconds(1)) {
+                const double fps = presentedFrames / sampleDuration.count();
+                const auto title = std::format(L"{} | {:.1f} FPS", windowTitle, fps);
+                window.setTitle(title.c_str());
+                fpsSampleStart = sampleEnd;
+                presentedFrames = 0;
+            }
             if (presented && !firstFramePresented) {
-                std::cout << "First textured model frame submitted for presentation" << std::endl;
+                std::cout << "First frame submitted for presentation" << std::endl;
                 firstFramePresented = true;
             }
         }

@@ -1,25 +1,52 @@
 #include "dd/renderer/model_renderer.h"
 
-#include "camera_gpu_resources.h"
-#include "dd/renderer/model.h"
+#include "model_pass.h"
+#include "shadow_pass.h"
 #include "dd/vulkan/check_result.h"
 
 #include <cstdint>
 #include <limits>
-#include <span>
 
 namespace dd_renderer {
 namespace {
 
-constexpr VkFormat depthFormat = VK_FORMAT_D16_UNORM;
-constexpr VkPushConstantRange modelRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Matrix4)};
+/// 描述交换链图像在屏障一侧的布局、流水线阶段和访问类型。
+struct ImageAccess {
+    VkImageLayout layout;
+    VkPipelineStageFlags2 stage;
+    VkAccessFlags2 access;
+};
 
-constexpr std::uint32_t vertexCode[] = {
-#include "model.vert.inc"
-};
-constexpr std::uint32_t fragmentCode[] = {
-#include "model.frag.inc"
-};
+// 清屏允许丢弃旧内容；源阶段与获取图像的信号量等待阶段对齐。
+constexpr ImageAccess acquiredForClear{
+    VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_NONE};
+constexpr ImageAccess colorAttachmentWrite{
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT};
+constexpr ImageAccess readyForPresent{
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE};
+
+void transitionSwapchainImage(VkCommandBuffer commands, VkImage image, ImageAccess src, ImageAccess dst) {
+    const VkImageMemoryBarrier2 barrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+        .srcStageMask = src.stage,
+        .srcAccessMask = src.access,
+        .dstStageMask = dst.stage,
+        .dstAccessMask = dst.access,
+        .oldLayout = src.layout,
+        .newLayout = dst.layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1},
+    };
+    const VkDependencyInfo dependency{
+        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+        .imageMemoryBarrierCount = 1,
+        .pImageMemoryBarriers = &barrier,
+    };
+    vkCmdPipelineBarrier2(commands, &dependency);
+}
 
 } // namespace
 
@@ -27,7 +54,7 @@ using dd_vulkan::checkVkResult;
 
 ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
                              VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Scene& scene)
-    : device_(device), physicalDevice_(physicalDevice), surface_(surface), scene_(scene) {
+    : device_(device), physicalDevice_(physicalDevice), surface_(surface) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -54,7 +81,8 @@ ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
             checkVkResult(vkCreateFence(handle, &fenceInfo, nullptr, &frame.submissionFinished), "vkCreateFence");
         }
 
-        cameraResources_ = std::make_unique<CameraGpuResources>(handle, physicalDevice_,
+        shadowPass_ = std::make_unique<ShadowPass>(handle, physicalDevice_, scene, frames_.size());
+        modelPass_ = std::make_unique<ModelPass>(handle, physicalDevice_, scene,
             static_cast<std::uint32_t>(frames_.size()));
     } catch (...) {
         releaseFrameResources();
@@ -64,7 +92,7 @@ ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
 
 ModelRenderer::~ModelRenderer() {
     vkDeviceWaitIdle(device_.handle());
-    pipeline_.reset();
+    modelPass_.reset();
     swapchain_.reset();
     releaseFrameResources();
 }
@@ -79,126 +107,23 @@ void ModelRenderer::releaseFrameResources() noexcept {
     vkDestroyCommandPool(handle, commandPool_, nullptr);
 }
 
-void ModelRenderer::recordCommands(const FrameResources& frame, const dd_vulkan::SwapchainImage& image,
-                                   VkExtent2D extent, VkDescriptorSet cameraSet) const {
-    checkVkResult(vkResetCommandBuffer(frame.commands, 0), "vkResetCommandBuffer");
+void ModelRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
+                                   VkExtent2D extent, VkFormat colorFormat) {
+    const VkCommandBuffer commands = frames_[frameIndex].commands;
+    checkVkResult(vkResetCommandBuffer(commands, 0), "vkResetCommandBuffer");
     const VkCommandBufferBeginInfo beginInfo{
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    checkVkResult(vkBeginCommandBuffer(frame.commands, &beginInfo), "vkBeginCommandBuffer");
+    checkVkResult(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
 
-    VkImageMemoryBarrier2 barrier{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        .dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = image.handle,
-        .subresourceRange = {
-            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-            .levelCount = 1,
-            .layerCount = 1,
-        },
-    };
-    const VkDependencyInfo dependency{
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1,
-        .pImageMemoryBarriers = &barrier,
-    };
-    // The whole image is cleared, so the previous contents can be discarded.
-    vkCmdPipelineBarrier2(frame.commands, &dependency);
+    shadowPass_->record(commands, frameIndex);
 
-    const VkRenderingAttachmentInfo colorAttachment{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-        .imageView = image.view,
-        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .clearValue = {.color = {.float32 = {0.018f, 0.08f, 0.28f, 1.0f}}},
-    };
-    // 这个帧槽上一次提交已完成；另一帧使用自己的深度图。
-    const VkImageMemoryBarrier2 depthBarrier{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-        .srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-        .dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = frame.depth->handle(), .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT, .levelCount = 1, .layerCount = 1},
-    };
-    const VkDependencyInfo depthDependency{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &depthBarrier};
-    vkCmdPipelineBarrier2(frame.commands, &depthDependency);
-    const VkRenderingAttachmentInfo depthAttachment{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = frame.depth->view(),
-        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .clearValue = {.depthStencil = {.depth = 1.0f}},
-    };
-    const VkRenderingInfo rendering{
-        .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-        .renderArea = {.offset = {0, 0}, .extent = extent},
-        .layerCount = 1,
-        .colorAttachmentCount = 1,
-        .pColorAttachments = &colorAttachment,
-        .pDepthAttachment = &depthAttachment,
-    };
-    vkCmdBeginRendering(frame.commands, &rendering);
+    transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);
+    modelPass_->record(commands, frameIndex, image.view, extent, colorFormat);
+    transitionSwapchainImage(commands, image.handle, colorAttachmentWrite, readyForPresent);
 
-    const VkViewport viewport{
-        .width = static_cast<float>(extent.width),
-        .height = static_cast<float>(extent.height),
-        .minDepth = 0.0f,
-        .maxDepth = 1.0f,
-    };
-    const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
-    vkCmdSetViewport(frame.commands, 0, 1, &viewport);
-    vkCmdSetScissor(frame.commands, 0, 1, &scissor);
-    drawObjects(frame.commands, cameraSet);
-
-    vkCmdEndRendering(frame.commands);
-
-    barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
-    barrier.dstAccessMask = 0;
-    barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    vkCmdPipelineBarrier2(frame.commands, &dependency);
-
-    checkVkResult(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer");
-}
-
-void ModelRenderer::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet) const {
-    const auto objects = scene_.objects();
-    if (objects.empty()) return;
-
-    const VkPipelineLayout layout = pipeline_->layout();
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
-    // set 1 是本帧相机，所有物体共享。
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &cameraSet, 0, nullptr);
-
-    const Model* boundModel = nullptr;
-    for (const auto& object : objects) {
-        const Model& model = *object.model;
-        if (boundModel != &model) {
-            // 换模型时绑定顶点、索引和材质（set 0）。相邻实例复用这些绑定。
-            const VkBuffer vertices = model.vertexBuffer();
-            const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(commands, 0, 1, &vertices, &offset);
-            vkCmdBindIndexBuffer(commands, model.indexBuffer(), 0, VK_INDEX_TYPE_UINT32);
-            const VkDescriptorSet materialSet = model.texture().set();
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &materialSet, 0, nullptr);
-            boundModel = &model;
-        }
-        vkCmdPushConstants(commands, layout, modelRange.stageFlags, modelRange.offset,
-                           modelRange.size, object.modelMatrix.data());
-        vkCmdDrawIndexed(commands, model.indexCount(), 1, 0, 0, 0);
-    }
+    checkVkResult(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
 }
 
 bool ModelRenderer::draw(VkExtent2D windowExtent) {
@@ -232,19 +157,6 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
     checkVkResult(vkWaitForFences(handle, 1, &frame.submissionFinished, VK_TRUE,
                                   std::numeric_limits<std::uint64_t>::max()), "vkWaitForFences");
     const auto extent = swapchain_->extent();
-    if (!frame.depth || frame.depth->extent().width != extent.width || frame.depth->extent().height != extent.height) {
-        frame.depth = std::make_unique<dd_vulkan::Image>(handle, physicalDevice_, extent, depthFormat,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
-    }
-    const auto objects = scene_.objects();
-    if (!objects.empty() && (!pipeline_ || pipeline_->colorFormat() != swapchain_->colorFormat())) {
-        // 所有 ModelTexture 的 set 0 布局相同，场景中的模型共用这条管线。
-        const VkDescriptorSetLayout setLayouts[] = {objects.front().model->texture().layout(), cameraResources_->layout()};
-        pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
-            handle, swapchain_->colorFormat(), vertexCode, fragmentCode,
-            Model::modelVertexBindings, Model::modelVertexAttributes, std::span{&modelRange, 1}, setLayouts, depthFormat);
-    }
-
     std::uint32_t imageIndex = 0;
 	//50毫秒超时，防止GPU长时间阻塞，超时后返回false不渲染本振
     constexpr std::uint64_t acquireTimeoutNanoseconds = 50'000'000;
@@ -262,10 +174,7 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
         checkVkResult(acquireResult, "vkAcquireNextImageKHR");
     }
     const auto& image = swapchain_->image(imageIndex);
-    // 当前帧槽的 fence 已完成，可安全更新 V 和 P。投影使用实际交换链尺寸。
-    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-    const VkDescriptorSet cameraSet = cameraResources_->update(frameIndex_, scene_.activeCamera(), aspect);
-    recordCommands(frame, image, extent, cameraSet);
+    recordCommands(frameIndex_, image, extent, swapchain_->colorFormat());
     //描述这个信号量提交时怎么用
     const VkSemaphoreSubmitInfo imageReady{
         .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,

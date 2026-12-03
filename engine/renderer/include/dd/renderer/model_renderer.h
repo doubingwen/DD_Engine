@@ -1,19 +1,18 @@
 #pragma once
 
-#include "dd/vulkan/graphics_pipeline.h"
 #include "dd/vulkan/swapchain.h"
 
 #include "dd/renderer/scene.h"
-#include "dd/vulkan/image.h"
 #include <array>
 #include <cstddef>
 #include <memory>
 
 namespace dd_renderer {
 
-class CameraGpuResources;
+class ModelPass;
+class ShadowPass;
 
-/// 管理模型的绘制资源，每帧获取交换链图像，绘制带纹理和深度测试的模型并提交显示。
+/// 调度窗口的一帧：获取交换链图像、录制绘制 pass、提交命令并呈现。
 class ModelRenderer {
 public:
     // 场景和设备都由调用方持有，生命周期须覆盖渲染器。
@@ -27,26 +26,23 @@ public:
     [[nodiscard]] bool draw(VkExtent2D windowExtent);
 
 private:
-    /// 一帧独占的资源。提交完成后，CPU 才能再次录制该命令缓冲并复用深度图。
+    /// 每个帧槽独占命令缓冲和同步对象，提交完成后才复用。
     struct FrameResources {
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
         VkFence submissionFinished = VK_NULL_HANDLE;
-        std::unique_ptr<dd_vulkan::Image> depth;
     };
 
-    void recordCommands(const FrameResources& frame, const dd_vulkan::SwapchainImage& image,
-                        VkExtent2D extent, VkDescriptorSet cameraSet) const;
-    void drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet) const;
+    void recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
+                        VkExtent2D extent, VkFormat colorFormat);
     void releaseFrameResources() noexcept;
 
     const dd_vulkan::Device& device_;
     VkPhysicalDevice physicalDevice_;
     VkSurfaceKHR surface_;
-    const Scene& scene_;
-    std::unique_ptr<CameraGpuResources> cameraResources_;
+    std::unique_ptr<ShadowPass> shadowPass_;
+    std::unique_ptr<ModelPass> modelPass_;
     std::unique_ptr<dd_vulkan::Swapchain> swapchain_;
-    std::unique_ptr<dd_vulkan::GraphicsPipeline> pipeline_;
     VkExtent2D windowExtent_{};
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     std::array<FrameResources, 2> frames_{};

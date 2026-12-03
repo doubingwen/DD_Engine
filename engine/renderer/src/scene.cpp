@@ -15,4 +15,7 @@ std::span<const SceneObject> Scene::objects() const noexcept { return objects_; 
 ModelCamera& Scene::activeCamera() noexcept { return camera_; }
 const ModelCamera& Scene::activeCamera() const noexcept { return camera_; }
 
+DirectionalLight& Scene::directionalLight() noexcept { return directionalLight_; }
+const DirectionalLight& Scene::directionalLight() const noexcept { return directionalLight_; }
+
 } // namespace dd_renderer

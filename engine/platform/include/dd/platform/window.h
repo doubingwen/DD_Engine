@@ -28,6 +28,7 @@ public:
     [[nodiscard]] bool keyDown(unsigned char virtualKey) const noexcept;
     [[nodiscard]] POINT takeMouseLookDelta() noexcept;
     [[nodiscard]] bool pollEvents() const;
+    void setTitle(const wchar_t* title) const;
     void show() const;
     void waitForEvents() const;
 

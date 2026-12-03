@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dd/renderer/directional_light.h"
 #include "dd/renderer/model.h"
 #include "dd/renderer/model_camera.h"
 
@@ -15,7 +16,7 @@ struct SceneObject {
     Matrix4 modelMatrix;
 };
 
-/// 持有场景中的物体和观察它们的活动相机。
+/// 持有场景中的物体、活动相机和一盏方向光。
 class Scene {
 public:
     Scene() = default;
@@ -26,10 +27,13 @@ public:
     [[nodiscard]] std::span<const SceneObject> objects() const noexcept;
     [[nodiscard]] ModelCamera& activeCamera() noexcept;
     [[nodiscard]] const ModelCamera& activeCamera() const noexcept;
+    [[nodiscard]] DirectionalLight& directionalLight() noexcept;
+    [[nodiscard]] const DirectionalLight& directionalLight() const noexcept;
 
 private:
     std::vector<SceneObject> objects_;
     ModelCamera camera_;
+    DirectionalLight directionalLight_;
 };
 
 } // namespace dd_renderer

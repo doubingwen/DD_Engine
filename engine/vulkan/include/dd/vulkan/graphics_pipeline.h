@@ -10,6 +10,7 @@ namespace dd_vulkan {
 /// 用着色器和顶点输入等状态创建图形管线，并管理描述符集与推送常量使用的管线布局。
 class GraphicsPipeline {
 public:
+    // 仅写深度时，colorFormat 取 VK_FORMAT_UNDEFINED，fragmentCode 传空。
     GraphicsPipeline(VkDevice device, VkFormat colorFormat,
                      std::span<const std::uint32_t> vertexCode,
                      std::span<const std::uint32_t> fragmentCode,

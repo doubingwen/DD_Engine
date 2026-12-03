@@ -139,6 +139,12 @@ bool Window::pollEvents() const {
     return true;
 }
 
+void Window::setTitle(const wchar_t* title) const {
+    if (!SetWindowTextW(window_, title)) {
+        throwLastError("SetWindowTextW");
+    }
+}
+
 void Window::show() const {
     ShowWindow(window_, SW_SHOW);
 }

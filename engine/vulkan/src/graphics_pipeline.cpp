@@ -2,6 +2,8 @@
 
 #include "dd/vulkan/check_result.h"
 
+#include <optional>
+
 namespace dd_vulkan {
 namespace {
 
@@ -38,7 +40,8 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
                                    std::span<const VkDescriptorSetLayout> setLayouts, VkFormat depthFormat)
     : device_(device), colorFormat_(colorFormat) {
     const ShaderModule vertexShader(device_, vertexCode);
-    const ShaderModule fragmentShader(device_, fragmentCode);
+    std::optional<ShaderModule> fragmentShader;
+    if (!fragmentCode.empty()) fragmentShader.emplace(device_, fragmentCode);
     const VkPipelineShaderStageCreateInfo shaderStages[] = {
         {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -49,7 +52,7 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
         {
             .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
             .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-            .module = fragmentShader.handle,
+            .module = fragmentShader ? fragmentShader->handle : VK_NULL_HANDLE,
             .pName = "main",
         },
     };
@@ -95,9 +98,10 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
                         | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
 	//混合状态结构体
+    const std::uint32_t colorAttachmentCount = colorFormat == VK_FORMAT_UNDEFINED ? 0u : 1u;
     const VkPipelineColorBlendStateCreateInfo colorBlending{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-        .attachmentCount = 1,
+        .attachmentCount = colorAttachmentCount,
         .pAttachments = &colorAttachment,
     };
     const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
@@ -112,7 +116,7 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
     };
     const VkPipelineRenderingCreateInfo rendering{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
-        .colorAttachmentCount = 1,
+        .colorAttachmentCount = colorAttachmentCount,
         // 对应片元着色器 location = 0 的输出。
         .pColorAttachmentFormats = &colorFormat_,
         .depthAttachmentFormat = depthFormat,
@@ -129,7 +133,7 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
     const VkGraphicsPipelineCreateInfo pipelineInfo{
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = &rendering,
-        .stageCount = 2,
+        .stageCount = fragmentShader ? 2u : 1u,
         .pStages = shaderStages,
         .pVertexInputState = &vertexInput,
         .pInputAssemblyState = &inputAssembly,

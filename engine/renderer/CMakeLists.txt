@@ -1,6 +1,7 @@
 set(model_shaders
     "${PROJECT_SOURCE_DIR}/shaders/model.vert"
     "${PROJECT_SOURCE_DIR}/shaders/model.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/shadow.vert"
 )
 
 foreach(shader IN LISTS model_shaders)
@@ -19,6 +20,7 @@ foreach(shader IN LISTS model_shaders)
 endforeach()
 
 add_library(dd_renderer STATIC
+    include/dd/renderer/directional_light.h
     include/dd/renderer/model_renderer.h
     include/dd/renderer/model.h
     include/dd/renderer/model_data.h
@@ -26,6 +28,7 @@ add_library(dd_renderer STATIC
     include/dd/renderer/model_camera.h
     include/dd/renderer/scene.h
     src/scene.cpp
+    src/directional_light.cpp
     src/model_camera.cpp
     src/model.cpp
     src/model_data.cpp
@@ -33,6 +36,10 @@ add_library(dd_renderer STATIC
     src/camera_gpu_resources.h
     src/model_texture.cpp
     src/model_renderer.cpp
+    src/model_pass.h
+    src/model_pass.cpp
+    src/shadow_pass.h
+    src/shadow_pass.cpp
     ${model_shaders}
     ${model_shader_headers}
 )
