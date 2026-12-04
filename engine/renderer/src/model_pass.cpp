@@ -126,21 +126,27 @@ void ModelPass::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet)
     vkCmdPushConstants(commands, layout, lightRange.stageFlags, lightRange.offset, lightRange.size, &lightData);
 
     const Model* boundModel = nullptr;
+    VkDescriptorSet boundMaterial = VK_NULL_HANDLE;
     for (const auto& object : objects) {
         const Model& model = *object.model;
         if (boundModel != &model) {
-            // 换模型时绑定顶点、索引和材质（set 0）。相邻实例复用这些绑定。
+            // 同一模型的部件和实例共用几何缓冲。
             const VkBuffer vertices = model.vertexBuffer();
             const VkDeviceSize offset = 0;
             vkCmdBindVertexBuffers(commands, 0, 1, &vertices, &offset);
             vkCmdBindIndexBuffer(commands, model.indexBuffer(), 0, VK_INDEX_TYPE_UINT32);
-            const VkDescriptorSet materialSet = model.texture().set();
-            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &materialSet, 0, nullptr);
             boundModel = &model;
         }
         vkCmdPushConstants(commands, layout, modelRange.stageFlags, modelRange.offset,
                            modelRange.size, object.modelMatrix.data());
-        vkCmdDrawIndexed(commands, model.indexCount(), 1, 0, 0, 0);
+        for (const auto& part : model.primitives()) {
+            const VkDescriptorSet materialSet = model.texture(part.materialIndex).set();
+            if (materialSet != boundMaterial) {
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &materialSet, 0, nullptr);
+                boundMaterial = materialSet;
+            }
+            vkCmdDrawIndexed(commands, part.indexCount, 1, part.firstIndex, 0, 0);
+        }
     }
 }
 

@@ -32,6 +32,7 @@ add_library(dd_renderer STATIC
     src/model_camera.cpp
     src/model.cpp
     src/model_data.cpp
+    src/gltf_model_data.cpp
     src/camera_gpu_resources.cpp
     src/camera_gpu_resources.h
     src/model_texture.cpp
@@ -46,5 +47,5 @@ add_library(dd_renderer STATIC
 add_library(dd::renderer ALIAS dd_renderer)
 
 target_include_directories(dd_renderer PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
-target_include_directories(dd_renderer SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb" "${PROJECT_SOURCE_DIR}/third_party/tinyobjloader")
+target_include_directories(dd_renderer SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb" "${PROJECT_SOURCE_DIR}/third_party/tinyobjloader" "${PROJECT_SOURCE_DIR}/third_party/cgltf")
 target_link_libraries(dd_renderer PUBLIC dd::vulkan)

@@ -1,6 +1,7 @@
 #include "dd/renderer/model.h"
 #include "dd/renderer/model_data.h"
 
+#include <algorithm>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -18,19 +19,27 @@ std::uint32_t drawIndexCount(std::size_t count) {
 } // namespace
 
 Model::Model(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, const ModelData& data)
-    : material_(data.material), vertexCount_(data.vertices.size()),
+    : materials_(data.materials), primitives_(data.primitives), vertexCount_(data.vertices.size()),
       indexCount_(drawIndexCount(data.indices.size())),
       vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{data.vertices})),
       indexBuffer_(device.handle(), physicalDevice, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                   std::as_bytes(std::span{data.indices})),
-      texture_(device, physicalDevice, material_.diffuseTexturePath) {
+                   std::as_bytes(std::span{data.indices})) {
+    for (const auto& part : primitives_) {
+        if (part.materialIndex >= materials_.size() || part.firstIndex > indexCount_ ||
+            part.indexCount > indexCount_ - part.firstIndex)
+            throw std::runtime_error("Invalid model primitive");
+    }
+    // 软管和木架等部件可以引用同一套图像，只上传一次。
+    for (auto it = materials_.begin(); it != materials_.end(); ++it) {
+        const auto existing = std::find(materials_.begin(), it, *it);
+        if (existing == it) textures_.push_back(std::make_shared<ModelTexture>(device, physicalDevice, *it));
+        else textures_.push_back(textures_.at(existing - materials_.begin()));
+    }
 }
 
 VkBuffer Model::vertexBuffer() const noexcept { return vertexBuffer_.handle(); }
 VkBuffer Model::indexBuffer() const noexcept { return indexBuffer_.handle(); }
 std::size_t Model::vertexCount() const noexcept { return vertexCount_; }
 std::uint32_t Model::indexCount() const noexcept { return indexCount_; }
-const Material& Model::material() const noexcept { return material_; }
-const ModelTexture& Model::texture() const noexcept { return texture_; }
 
 } // namespace dd_renderer

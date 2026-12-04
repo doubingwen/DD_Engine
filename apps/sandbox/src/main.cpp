@@ -52,13 +52,11 @@ dd_renderer::Matrix4 placement(const dd_renderer::ModelData& data,
 }
 
 void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice) {
-    const auto data = dd_renderer::loadObj(executableDirectory() / "assets/models/viking_room/viking_room.obj");
-    const auto room = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
-    scene.addObject(room, placement(data, {0.6f, -0.6f, 0.0f}, 0.7f));
-    scene.addObject(room, placement(data, {-0.6f, 0.6f, 0.0f}, 0.7f));
-    std::cout << "Viking Room: " << room->vertexCount() << " vertices, " << room->indexCount() / 3
-              << " triangles; texture " << room->material().diffuseTexturePath.filename()
-              << "; " << scene.objects().size() << " objects\n";
+    const auto data = dd_renderer::loadGltf(executableDirectory() / "assets/models/flight_helmet/FlightHelmet.gltf");
+    const auto helmet = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
+    scene.addObject(helmet, placement(data, {0, 0, 0}, 1.0f));
+    std::cout << "Flight Helmet: " << helmet->vertexCount() << " vertices, " << helmet->indexCount() / 3
+              << " triangles, " << data.primitives.size() << " parts, " << data.materials.size() << " materials\n";
 }
 #endif
 

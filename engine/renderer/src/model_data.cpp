@@ -19,6 +19,7 @@ ModelData loadObj(const std::filesystem::path& path) {
     const auto& attributes = reader.GetAttrib();
     const auto& materials = reader.GetMaterials();
     ModelData model;
+    auto& material = model.materials.emplace_back();
     std::map<std::pair<int, int>, std::uint32_t> vertexIndices;
     for (const auto& shape : reader.GetShapes()) {
         for (const int id : shape.mesh.material_ids) {
@@ -26,10 +27,10 @@ ModelData loadObj(const std::filesystem::path& path) {
                 throw std::runtime_error("OBJ requires a diffuse texture: " + path.string());
             }
             const auto texture = path.parent_path() / materials[id].diffuse_texname;
-            if (!model.material.diffuseTexturePath.empty() && texture != model.material.diffuseTexturePath) {
+            if (!material.diffuseTexturePath.empty() && texture != material.diffuseTexturePath) {
                 throw std::runtime_error("This renderer supports a single diffuse texture");
             }
-            model.material.diffuseTexturePath = texture;
+            material.diffuseTexturePath = texture;
         }
         for (const auto& corner : shape.mesh.indices) {
             const int pos = corner.vertex_index;
@@ -48,23 +49,30 @@ ModelData loadObj(const std::filesystem::path& path) {
             model.indices.push_back(it->second);
         }
     }
-    if (model.vertices.empty() || model.material.diffuseTexturePath.empty() ||
+    if (model.vertices.empty() || material.diffuseTexturePath.empty() ||
         model.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("Invalid textured OBJ mesh: " + path.string());
     }
-    for (int axis = 0; axis < 3; ++axis) {
-        const auto [lo, hi] = std::minmax_element(model.vertices.begin(), model.vertices.end(),
-            [axis](const auto& a, const auto& b) { return a.position[axis] < b.position[axis]; });
-        model.center[axis] = (lo->position[axis] + hi->position[axis]) * 0.5f;
-    }
-    for (const auto& v : model.vertices) {
-        model.radius = std::max(model.radius, std::hypot(v.position[0] - model.center[0],
-            v.position[1] - model.center[1], v.position[2] - model.center[2]));
-    }
-    if (!(model.radius > 0)) {
-        throw std::runtime_error("Degenerate OBJ mesh");
-    }
+    model.primitives.push_back({0, static_cast<std::uint32_t>(model.indices.size()), 0});
+    model.updateBounds();
     return model;
+}
+
+void ModelData::updateBounds() {
+    if (vertices.empty()) throw std::runtime_error("Model has no vertices");
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto [lo, hi] = std::minmax_element(vertices.begin(), vertices.end(),
+            [axis](const auto& a, const auto& b) { return a.position[axis] < b.position[axis]; });
+        center[axis] = (lo->position[axis] + hi->position[axis]) * 0.5f;
+    }
+    radius = 0;
+    for (const auto& v : vertices) {
+        radius = std::max(radius, std::hypot(v.position[0] - center[0],
+            v.position[1] - center[1], v.position[2] - center[2]));
+    }
+    if (!(radius > 0)) {
+        throw std::runtime_error("Degenerate mesh");
+    }
 }
 
 } // namespace dd_renderer

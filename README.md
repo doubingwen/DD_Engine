@@ -16,16 +16,16 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 .\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe
 ```
 
-Windows Sandbox 使用透视相机显示 Viking Room。按住鼠标右键拖动可左右转头、上下看，松开右键停止转向。W/S 沿当前视线前进、后退，A/D 相对当前视角左右平移，可以组合按键斜向移动。窗口失焦时结束拖动并清除按键状态。启动时输出设备、模型顶点数和三角形数。构建会把模型资源复制到可执行文件旁边的 `assets/models/viking_room/`，可以直接从 Visual Studio 启动。窗口缩放时更新交换链和深度附件，最小化时等待窗口消息。Debug 构建使用 `VK_LAYER_KHRONOS_validation`。
+Windows Sandbox 使用透视相机显示 Flight Helmet。按住鼠标右键拖动可左右转头、上下看，松开右键停止转向。W/S 沿当前视线前进、后退，A/D 相对当前视角左右平移，可以组合按键斜向移动。窗口失焦时结束拖动并清除按键状态。启动时输出设备、模型顶点数、三角形数、部件数和材质数。构建会把模型资源复制到可执行文件旁边的 `assets/models/`，可以直接从 Visual Studio 启动。窗口缩放时更新交换链和深度附件，最小化时等待窗口消息。Debug 构建使用 `VK_LAYER_KHRONOS_validation`。
 
-模型读取器使用 tinyobjloader 读取 OBJ 的位置、UV 和索引，从 MTL 的 `map_Kd` 找到颜色贴图。本示例支持使用同一张 PNG 颜色贴图的网格。stb_image 解码 PNG 后，程序通过暂存缓冲上传像素，片元着色器通过 `set = 0, binding = 0` 读取图像并进行线性采样。资源来源和许可见 [Viking Room 署名](assets/models/viking_room/CREDITS.md)。
+cgltf 读取头盔各部件的位置、UV、索引和材质引用。每套材质提供三张 PNG，分别绑定到 set 0 的 binding 0（基础色）、1（法线）和 2（ORM，遮蔽、粗糙度、金属度）。stb_image 解码 PNG 后，程序通过暂存缓冲上传像素。片段着色器采样三张贴图，当前显示基础色。资源来源见 [Flight Helmet](assets/models/flight_helmet/CREDITS.md)。
 
 ## 目录与职责
 
 | 目录 | 职责 |
 | --- | --- |
 | `apps/sandbox/` | 组装引擎模块，运行开发中需要验证的功能。 |
-| `assets/models/` | 每个模型一个目录，OBJ、MTL 和贴图保留相对路径。 |
+| `assets/models/` | 每个模型一个目录，几何、材质和贴图保留相对路径。 |
 | `engine/platform/` | 创建 Win32 窗口并处理窗口消息。 |
 | `engine/vulkan/` | 封装 Vulkan 实例、设备、交换链和图形管线。 |
 | `engine/renderer/` | 组织每帧的图像获取、命令录制、提交和显示。 |

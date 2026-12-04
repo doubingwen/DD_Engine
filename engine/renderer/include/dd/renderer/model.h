@@ -5,15 +5,19 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
+#include <memory>
+#include <span>
+#include <vector>
 
 namespace dd_renderer {
 
 struct ModelData;
 
-/// 描述模型表面的材质，颜色贴图路径来自 OBJ 材质文件中的 map_Kd。
-struct Material {
-    std::filesystem::path diffuseTexturePath;
+/// 共用顶点和索引缓冲的一段三角形，绘制时绑定对应材质。
+struct ModelPrimitive {
+    std::uint32_t firstIndex;
+    std::uint32_t indexCount;
+    std::size_t materialIndex;
 };
 
 /// 保存一个渲染顶点的三维位置和纹理坐标 UV。
@@ -42,16 +46,18 @@ public:
     [[nodiscard]] VkBuffer indexBuffer() const noexcept;
     [[nodiscard]] std::size_t vertexCount() const noexcept;
     [[nodiscard]] std::uint32_t indexCount() const noexcept;
-    [[nodiscard]] const Material& material() const noexcept;
-    [[nodiscard]] const ModelTexture& texture() const noexcept;
+    [[nodiscard]] const Material& material(std::size_t index = 0) const { return materials_.at(index); }
+    [[nodiscard]] const ModelTexture& texture(std::size_t index = 0) const { return *textures_.at(index); }
+    [[nodiscard]] std::span<const ModelPrimitive> primitives() const noexcept { return primitives_; }
 
 private:
-    Material material_;
+    std::vector<Material> materials_;
+    std::vector<ModelPrimitive> primitives_;
     std::size_t vertexCount_;
     std::uint32_t indexCount_;
     dd_vulkan::VertexBuffer vertexBuffer_;
     dd_vulkan::UploadBuffer indexBuffer_;
-    ModelTexture texture_;
+    std::vector<std::shared_ptr<ModelTexture>> textures_;
 };
 
 } // namespace dd_renderer

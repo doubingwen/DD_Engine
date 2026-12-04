@@ -77,25 +77,33 @@ void uploadPixels(const dd_vulkan::Device& device, VkBuffer staging, const dd_vu
     vkDestroyCommandPool(device.handle(), pool, nullptr);
 }
 
-} // namespace
-
-ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
-                           const std::filesystem::path& file) : device_(device.handle()) {
-    using dd_vulkan::checkVkResult;
+std::unique_ptr<dd_vulkan::Image> loadImage(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
+                                            const std::filesystem::path& file, VkFormat format) {
     int width{}, height{};
     std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
         stbi_load(file.string().c_str(), &width, &height, nullptr, STBI_rgb_alpha), stbi_image_free);
     if (!pixels) throw std::runtime_error("Could not decode PNG " + file.string());
     const VkExtent2D extent{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
 	// 创建 GPU 图像，imageview，资源空壳里面还没拷贝数据。
-    image_ = std::make_unique<dd_vulkan::Image>(device_, physicalDevice, extent, VK_FORMAT_R8G8B8A8_SRGB,
+    auto image = std::make_unique<dd_vulkan::Image>(device.handle(), physicalDevice, extent, format,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-    
+
     const auto bytes = std::as_bytes(std::span{pixels.get(), static_cast<std::size_t>(width) * height * 4});
     //将数据放buffer缓冲中
-    dd_vulkan::UploadBuffer staging(device_, physicalDevice, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes);
+    dd_vulkan::UploadBuffer staging(device.handle(), physicalDevice, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes);
 	//改布局，并且将buffer数据拷贝到image中，GPU端的image现在有数据了
-    uploadPixels(device, staging.handle(), *image_);
+    uploadPixels(device, staging.handle(), *image);
+    return image;
+}
+
+} // namespace
+
+ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
+                           const Material& material) : device_(device.handle()) {
+    using dd_vulkan::checkVkResult;
+    images_[0] = loadImage(device, physicalDevice, material.diffuseTexturePath, VK_FORMAT_R8G8B8A8_SRGB);
+    images_[1] = loadImage(device, physicalDevice, material.normalTexturePath, VK_FORMAT_R8G8B8A8_UNORM);
+    images_[2] = loadImage(device, physicalDevice, material.ormTexturePath, VK_FORMAT_R8G8B8A8_UNORM);
 
     try {
         const VkSamplerCreateInfo samplerInfo{
@@ -104,15 +112,17 @@ ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice phy
             .addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT, .addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
         };
         checkVkResult(vkCreateSampler(device_, &samplerInfo, nullptr, &sampler_), "vkCreateSampler");
-        // model.frag 通过 set = 0, binding = 0 读取房间的颜色贴图。
-        //定义“这张表长什么样”——有几个 binding、每个 binding 是什么类型、几个元素、哪些 shader stage 能访问。
-        const VkDescriptorSetLayoutBinding binding{.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT};
+        // 材质 set 0：binding 0 基础色、1 切线空间法线、2 ORM。
+        std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
+        for (std::uint32_t i = 0; i < bindings.size(); ++i) {
+            bindings[i] = {.binding = i, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT};
+        }
         const VkDescriptorSetLayoutCreateInfo layoutInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = 1, .pBindings = &binding};
+            .bindingCount = static_cast<std::uint32_t>(bindings.size()), .pBindings = bindings.data()};
         checkVkResult(vkCreateDescriptorSetLayout(device_, &layoutInfo, nullptr, &layout_), "vkCreateDescriptorSetLayout");
       
-        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, layoutInfo.bindingCount};
         const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .maxSets = 1, .poolSizeCount = 1, .pPoolSizes = &poolSize};
         checkVkResult(vkCreateDescriptorPool(device_, &poolInfo, nullptr, &pool_), "vkCreateDescriptorPool");
@@ -120,13 +130,13 @@ ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice phy
             .descriptorPool = pool_, .descriptorSetCount = 1, .pSetLayouts = &layout_};
         checkVkResult(vkAllocateDescriptorSets(device_, &allocation, &set_), "vkAllocateDescriptorSets");
        
-        //描述“用哪张图、怎么采样”
-        const VkDescriptorImageInfo imageInfo{.sampler = sampler_, .imageView = image_->view(),
-            .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        //描述image 写到哪里、写什么
-        const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set_, .dstBinding = 0,
-            .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &imageInfo};
-        vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        for (std::uint32_t i = 0; i < images_.size(); ++i) {
+            const VkDescriptorImageInfo imageInfo{.sampler = sampler_, .imageView = images_[i]->view(),
+                .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            const VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set_, .dstBinding = i,
+                .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &imageInfo};
+            vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
+        }
     } catch (...) {
         release();
         throw;
