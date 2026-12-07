@@ -10,6 +10,7 @@
 namespace dd_renderer {
 
 class Scene;
+struct ShadowMap;
 
 /// 将场景物体绘制到颜色附件，管理模型管线、相机描述符和每个帧槽的深度图。
 class ModelPass {
@@ -18,10 +19,10 @@ public:
 
     // 调用方已等到帧槽空闲，命令缓冲正在录制，颜色图像处于 COLOR_ATTACHMENT_OPTIMAL。
     void record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView colorView,
-                VkExtent2D extent, VkFormat colorFormat);
+                VkExtent2D extent, VkFormat colorFormat, const ShadowMap& shadow);
 
 private:
-    void drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet) const;
+    void drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet, VkDescriptorSet shadowSet) const;
 
     VkDevice device_;
     VkPhysicalDevice physicalDevice_;

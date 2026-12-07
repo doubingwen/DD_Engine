@@ -1,3 +1,15 @@
+find_package(glm 1.0.3 QUIET CONFIG)
+if(NOT glm_FOUND)
+    include(FetchContent)
+    set(GLM_BUILD_LIBRARY OFF)
+    FetchContent_Declare(glm
+        URL https://codeload.github.com/g-truc/glm/tar.gz/refs/tags/1.0.3
+        URL_HASH SHA512=0a490f0c79cd4a8ba54f37358f8917cef961dab9e61417c84ae0959c61bc860e5b83f4fb7f27169fb3d08eef1d84131bddde23d60876922310205c901b1273aa
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    )
+    FetchContent_MakeAvailable(glm)
+endif()
+
 set(model_shaders
     "${PROJECT_SOURCE_DIR}/shaders/model.vert"
     "${PROJECT_SOURCE_DIR}/shaders/model.frag"
@@ -48,4 +60,4 @@ add_library(dd::renderer ALIAS dd_renderer)
 
 target_include_directories(dd_renderer PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
 target_include_directories(dd_renderer SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb" "${PROJECT_SOURCE_DIR}/third_party/tinyobjloader" "${PROJECT_SOURCE_DIR}/third_party/cgltf")
-target_link_libraries(dd_renderer PUBLIC dd::vulkan)
+target_link_libraries(dd_renderer PUBLIC dd::vulkan glm::glm-header-only)

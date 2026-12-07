@@ -9,7 +9,8 @@
 
 namespace dd_renderer {
 
-/// 加载到 CPU 的模型几何、按材质划分的绘制范围和取景边界。
+/// 复杂模型
+////加载到 CPU 的模型几何、按材质划分的绘制范围和取景边界。
 struct ModelData {
     std::vector<ModelVertex> vertices;
     std::vector<std::uint32_t> indices;

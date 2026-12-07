@@ -24,6 +24,14 @@ Model::Model(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, c
       vertexBuffer_(device.handle(), physicalDevice, std::as_bytes(std::span{data.vertices})),
       indexBuffer_(device.handle(), physicalDevice, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                    std::as_bytes(std::span{data.indices})) {
+    for (std::size_t axis = 0; axis < boundsMin_.size(); ++axis) {
+        const auto [lo, hi] = std::minmax_element(data.vertices.begin(), data.vertices.end(),
+            [axis](const ModelVertex& a, const ModelVertex& b) { return a.position[axis] < b.position[axis]; });
+        if (lo != data.vertices.end()) {
+            boundsMin_[axis] = lo->position[axis];
+            boundsMax_[axis] = hi->position[axis];
+        }
+    }
     for (const auto& part : primitives_) {
         if (part.materialIndex >= materials_.size() || part.firstIndex > indexCount_ ||
             part.indexCount > indexCount_ - part.firstIndex)

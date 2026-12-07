@@ -3,6 +3,10 @@
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/matrix.hpp>
+
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -36,9 +40,11 @@ Material readMaterial(const cgltf_material& source, const std::filesystem::path&
 }
 
 void appendPrimitive(ModelData& model, const cgltf_data& asset, const cgltf_primitive& primitive,
-                     const std::array<float, 16>& world) {
+                     const glm::mat4& transform) {
     const auto* positions = cgltf_find_accessor(&primitive, cgltf_attribute_type_position, 0);
     const auto* uvs = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 0);
+    const auto* normals = cgltf_find_accessor(&primitive, cgltf_attribute_type_normal, 0);
+    const auto* tangents = cgltf_find_accessor(&primitive, cgltf_attribute_type_tangent, 0);
     if (primitive.type != cgltf_primitive_type_triangles || !positions || !uvs || !primitive.material)
         throw std::runtime_error("Expected textured glTF triangles with positions and UVs");
     const auto indexCount = primitive.indices ? primitive.indices->count : positions->count;
@@ -46,18 +52,29 @@ void appendPrimitive(ModelData& model, const cgltf_data& asset, const cgltf_prim
     if (positions->count > limit - model.vertices.size() || indexCount > limit - model.indices.size())
         throw std::runtime_error("glTF mesh exceeds 32-bit drawing limits");
     const auto baseVertex = static_cast<std::uint32_t>(model.vertices.size());
+    const glm::mat3 linear{transform};
+    const float determinant = glm::determinant(linear);
+    // 奇异变换保留几何；片段着色器可从三角形导数获取面法线。
+    const glm::mat3 normalTransform = determinant != 0.0f
+        ? glm::transpose(glm::inverse(linear)) : glm::mat3{0.0f};
     for (std::size_t i = 0; i < positions->count; ++i) {
-        float p[3];
+        glm::vec3 position{0.0f};
+        glm::vec3 normal{0.0f};
+        glm::vec4 tangent{0.0f};
         ModelVertex vertex{};
-        if (!cgltf_accessor_read_float(positions, i, p, 3) || !cgltf_accessor_read_float(uvs, i, vertex.uv, 2))
+        if (!cgltf_accessor_read_float(positions, i, glm::value_ptr(position), 3) ||
+            !cgltf_accessor_read_float(uvs, i, vertex.uv, 2))
             throw std::runtime_error("Could not read glTF position or UV");
-        // 保留节点层级的世界变换，再将 glTF 的 (X,Y,Z) 旋转为引擎的 (Z,X,Y)。
-        const auto worldComponent = [&](std::size_t axis) {
-            return world[axis] * p[0] + world[4 + axis] * p[1] + world[8 + axis] * p[2] + world[12 + axis];
-        };
-        vertex.position[0] = worldComponent(2);
-        vertex.position[1] = worldComponent(0);
-        vertex.position[2] = worldComponent(1);
+        if ((normals && !cgltf_accessor_read_float(normals, i, glm::value_ptr(normal), 3)) ||
+            (tangents && !cgltf_accessor_read_float(tangents, i, glm::value_ptr(tangent), 4)))
+            throw std::runtime_error("Could not read glTF normal or tangent");
+        const glm::vec3 transformedPosition{transform * glm::vec4{position, 1.0f}};
+        const glm::vec3 transformedNormal = normalTransform * normal;
+        const glm::vec4 transformedTangent{linear * glm::vec3{tangent},
+                                           determinant < 0.0f ? -tangent.w : tangent.w};
+        std::copy_n(glm::value_ptr(transformedPosition), 3, vertex.position);
+        std::copy_n(glm::value_ptr(transformedNormal), 3, vertex.normal);
+        std::copy_n(glm::value_ptr(transformedTangent), 4, vertex.tangent);
         model.vertices.push_back(vertex);
     }
     model.primitives.push_back({static_cast<std::uint32_t>(model.indices.size()),
@@ -71,10 +88,15 @@ void appendPrimitive(ModelData& model, const cgltf_data& asset, const cgltf_prim
 
 void appendNode(ModelData& model, const cgltf_data& asset, const cgltf_node& node) {
     if (node.mesh) {
-        std::array<float, 16> world;
-        cgltf_node_transform_world(&node, world.data());
+        glm::mat4 world{1.0f};
+        cgltf_node_transform_world(&node, glm::value_ptr(world));
+        // 将 glTF 的 (X, Y, Z) 转为引擎使用的 (Z, X, Y)。
+        constexpr glm::mat4 yUpToZUp{
+            {0, 1, 0, 0}, {0, 0, 1, 0}, {1, 0, 0, 0}, {0, 0, 0, 1},
+        };
+        const glm::mat4 transform = yUpToZUp * world;
         for (std::size_t i = 0; i < node.mesh->primitives_count; ++i)
-            appendPrimitive(model, asset, node.mesh->primitives[i], world);
+            appendPrimitive(model, asset, node.mesh->primitives[i], transform);
     }
     for (std::size_t i = 0; i < node.children_count; ++i) appendNode(model, asset, *node.children[i]);
 }

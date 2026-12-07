@@ -4,6 +4,8 @@
 
 ## 构建与运行
 
+渲染器使用 GLM 进行向量和矩阵计算。CMake 会优先使用已安装的 GLM 1.0.3 或兼容版本，否则在首次配置时下载固定版本。
+
 Windows 的 `vs2026` 预设使用 Visual Studio 2026 的 C++ 工具链、带 `glslc` 的 Vulkan SDK 1.3 或更新版本，以及 CMake 4.2 或更新版本。如果 `PATH` 里的 CMake 版本更旧，可以在仓库根目录用 PowerShell 调用 Visual Studio 自带的 CMake。
 
 ```powershell
@@ -18,7 +20,9 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 
 Windows Sandbox 使用透视相机显示 Flight Helmet。按住鼠标右键拖动可左右转头、上下看，松开右键停止转向。W/S 沿当前视线前进、后退，A/D 相对当前视角左右平移，可以组合按键斜向移动。窗口失焦时结束拖动并清除按键状态。启动时输出设备、模型顶点数、三角形数、部件数和材质数。构建会把模型资源复制到可执行文件旁边的 `assets/models/`，可以直接从 Visual Studio 启动。窗口缩放时更新交换链和深度附件，最小化时等待窗口消息。Debug 构建使用 `VK_LAYER_KHRONOS_validation`。
 
-cgltf 读取头盔各部件的位置、UV、索引和材质引用。每套材质提供三张 PNG，分别绑定到 set 0 的 binding 0（基础色）、1（法线）和 2（ORM，遮蔽、粗糙度、金属度）。stb_image 解码 PNG 后，程序通过暂存缓冲上传像素。片段着色器采样三张贴图，当前显示基础色。资源来源见 [Flight Helmet](assets/models/flight_helmet/CREDITS.md)。
+cgltf 读取头盔各部件的位置、UV、法线、切线、索引和材质引用。每套材质提供三张 PNG，分别绑定到 set 0 的 binding 0（基础色）、1（法线）和 2（ORM，遮蔽、粗糙度、金属度）。stb_image 解码 PNG 后，程序通过暂存缓冲上传像素。模型片段着色器计算方向光的 GGX 镜面反射和 Lambert 漫反射。资源来源见 [Flight Helmet](assets/models/flight_helmet/CREDITS.md)。
+
+方向光使用四级级联阴影贴图（CSM）。当前阴影距离为 24 个场景单位，各级使用一张 2048×2048 深度图。模型片段着色器从 set 2 读取当前帧的深度图数组和级联参数，按相机观察深度选择级联，进行带双线性插值的 PCF，并在级联边界平滑混合。
 
 ## 目录与职责
 

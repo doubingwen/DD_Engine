@@ -3,18 +3,20 @@
 #include "dd/renderer/model_camera.h"
 #include "dd/vulkan/check_result.h"
 
+#include <array>
 #include <span>
 
 namespace dd_renderer {
 namespace {
 
-/// 相机 UBO 的字节布局，对应 model.vert 的两个 std140 mat4。
+/// 相机 UBO 与 model.vert 中的 std140 布局一致。
 struct CameraUniforms {
     Matrix4 V;
     Matrix4 P;
+    std::array<float, 4> eye;
 };
 static_assert(offsetof(CameraUniforms, V) == 0 && offsetof(CameraUniforms, P) == 64);
-static_assert(sizeof(CameraUniforms) == 128);
+static_assert(offsetof(CameraUniforms, eye) == 128 && sizeof(CameraUniforms) == 144);
 
 } // namespace
 
@@ -86,7 +88,8 @@ VkDescriptorSetLayout CameraGpuResources::layout() const noexcept {
 }
 
 VkDescriptorSet CameraGpuResources::update(std::size_t frameIndex, const ModelCamera& camera, float aspect) {
-    const CameraUniforms uniforms{camera.viewMatrix(), camera.projectionMatrix(aspect)};
+    const auto& eye = camera.position();
+    const CameraUniforms uniforms{camera.viewMatrix(), camera.projectionMatrix(aspect), {eye[0], eye[1], eye[2], 1}};
     auto& frame = frames_[frameIndex];
     frame.buffer->write(std::as_bytes(std::span{&uniforms, 1}));
     return frame.set;

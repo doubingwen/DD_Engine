@@ -7,11 +7,12 @@
 namespace dd_vulkan {
 
 Image::Image(VkDevice device, VkPhysicalDevice physicalDevice, VkExtent2D extent,
-             VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect)
+             VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, std::uint32_t arrayLayers)
     : device_(device), extent_(extent) {
+    if (arrayLayers == 0) throw std::invalid_argument("Image requires at least one array layer");
     const VkImageCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
-        .extent = {extent.width, extent.height, 1}, .mipLevels = 1, .arrayLayers = 1,
+        .extent = {extent.width, extent.height, 1}, .mipLevels = 1, .arrayLayers = arrayLayers,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -32,12 +33,23 @@ Image::Image(VkDevice device, VkPhysicalDevice physicalDevice, VkExtent2D extent
         };
         checkVkResult(vkAllocateMemory(device_, &allocation, nullptr, &memory_), "vkAllocateMemory(image)");
         checkVkResult(vkBindImageMemory(device_, image_, memory_, 0), "vkBindImageMemory");
-        const VkImageViewCreateInfo viewInfo{
+        VkImageViewCreateInfo viewInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image_,
-            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = format,
-            .subresourceRange = {.aspectMask = aspect, .levelCount = 1, .layerCount = 1},
+            .viewType = arrayLayers == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+            .format = format,
+            .subresourceRange = {.aspectMask = aspect, .levelCount = 1, .layerCount = arrayLayers},
         };
         checkVkResult(vkCreateImageView(device_, &viewInfo, nullptr, &view_), "vkCreateImageView");
+        if (arrayLayers > 1) {
+            layerViews_.resize(arrayLayers);
+            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            viewInfo.subresourceRange.layerCount = 1;
+            for (std::uint32_t layer = 0; layer < arrayLayers; ++layer) {
+                viewInfo.subresourceRange.baseArrayLayer = layer;
+                checkVkResult(vkCreateImageView(device_, &viewInfo, nullptr, &layerViews_[layer]),
+                              "vkCreateImageView (array layer)");
+            }
+        }
     } catch (...) {
         release();
         throw;
@@ -46,7 +58,13 @@ Image::Image(VkDevice device, VkPhysicalDevice physicalDevice, VkExtent2D extent
 
 Image::~Image() { release(); }
 
+VkImageView Image::layerView(std::uint32_t layer) const {
+    if (layerViews_.empty() && layer == 0) return view_;
+    return layerViews_.at(layer);
+}
+
 void Image::release() noexcept {
+    for (const VkImageView layer : layerViews_) vkDestroyImageView(device_, layer, nullptr);
     vkDestroyImageView(device_, view_, nullptr);
     vkDestroyImage(device_, image_, nullptr);
     vkFreeMemory(device_, memory_, nullptr);

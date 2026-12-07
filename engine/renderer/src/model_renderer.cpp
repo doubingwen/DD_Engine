@@ -117,10 +117,10 @@ void ModelRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
     };
     checkVkResult(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
 
-    shadowPass_->record(commands, frameIndex);
+    const ShadowMap shadow = shadowPass_->record(commands, frameIndex, extent);
 
     transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);
-    modelPass_->record(commands, frameIndex, image.view, extent, colorFormat);
+    modelPass_->record(commands, frameIndex, image.view, extent, colorFormat, shadow);
     transitionSwapchainImage(commands, image.handle, colorAttachmentWrite, readyForPresent);
 
     checkVkResult(vkEndCommandBuffer(commands), "vkEndCommandBuffer");

@@ -1,5 +1,8 @@
 #include "dd/renderer/directional_light.h"
 
+#include <glm/geometric.hpp>
+#include <glm/vec3.hpp>
+
 #include <cmath>
 #include <stdexcept>
 
@@ -10,12 +13,13 @@ const std::array<float, 3>& DirectionalLight::color() const noexcept { return co
 float DirectionalLight::intensity() const noexcept { return intensity_; }
 
 void DirectionalLight::setDirection(std::array<float, 3> direction) {
-    const double x = direction[0], y = direction[1], z = direction[2];
-    const double length = std::sqrt(x * x + y * y + z * z);
+    const glm::dvec3 vector{direction[0], direction[1], direction[2]};
+    const double length = glm::length(vector);
     if (!std::isfinite(length) || length == 0.0) {
         throw std::invalid_argument("Directional light direction must be finite and nonzero");
     }
-    direction_ = {static_cast<float>(x / length), static_cast<float>(y / length), static_cast<float>(z / length)};
+    const glm::vec3 normalized{vector / length};
+    direction_ = {normalized.x, normalized.y, normalized.z};
 }
 
 void DirectionalLight::setColor(std::array<float, 3> linearRgb) {

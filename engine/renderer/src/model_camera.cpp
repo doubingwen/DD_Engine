@@ -1,5 +1,10 @@
 #include "dd/renderer/model_camera.h"
 
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/geometric.hpp>
+#include <glm/vec2.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -8,8 +13,7 @@ namespace dd_renderer {
 
 ModelCamera::ModelCamera() noexcept
     : yaw_(-0.75f * std::numbers::pi_v<float>), pitch_(std::atan2(-1.55f, std::hypot(2.0f, 2.0f))) {
-    const auto direction = forward();
-    for (std::size_t i = 0; i < position_.size(); ++i) position_[i] = -3.0f * direction[i];
+    position_ = -3.0f * forward();
 }
 
 void ModelCamera::look(float deltaX, float deltaY) noexcept {
@@ -19,51 +23,37 @@ void ModelCamera::look(float deltaX, float deltaY) noexcept {
     pitch_ = std::clamp(pitch_ - deltaY * radiansPerPixel, -pitchLimit, pitchLimit);
 }
 
-std::array<float, 3> ModelCamera::forward() const noexcept {
+glm::vec3 ModelCamera::forward() const noexcept {
     const float horizontal = std::cos(pitch_);
     return {horizontal * std::cos(yaw_), horizontal * std::sin(yaw_), std::sin(pitch_)};
 }
 
-std::array<float, 3> ModelCamera::rightDirection() const noexcept {
+glm::vec3 ModelCamera::rightDirection() const noexcept {
     return {std::sin(yaw_), -std::cos(yaw_), 0.0f};
 }
 
 Matrix4 ModelCamera::viewMatrix() const noexcept {
-    const auto right = rightDirection();
-    const auto front = forward();
-    // 相机上方向 = right × front；右手观察空间中，相机朝向 -Z。
-    const std::array<float, 3> up{
-        right[1] * front[2], -right[0] * front[2],
-        right[0] * front[1] - right[1] * front[0],
-    };
-    const auto dotEye = [this](const std::array<float, 3>& axis) {
-        return axis[0] * position_[0] + axis[1] * position_[1] + axis[2] * position_[2];
-    };
-    // 前三列表示坐标轴变换，最后一列让相机自身的位置变换到原点。
-    return {
-        right[0], up[0], -front[0], 0.0f,
-        right[1], up[1], -front[1], 0.0f,
-        right[2], up[2], -front[2], 0.0f,
-        -dotEye(right), -dotEye(up), dotEye(front), 1.0f,
-    };
+    // 先从原点计算朝向，再应用位置，保留远离原点时的视线精度。
+    const Matrix4 rotation = glm::lookAtRH(glm::vec3{0.0f}, forward(), glm::vec3{0.0f, 0.0f, 1.0f});
+    return glm::translate(rotation, -position_);
 }
 
 Matrix4 ModelCamera::projectionMatrix(float aspect) noexcept {
     constexpr float shortAxisFov = 42.0f * std::numbers::pi_v<float> / 180.0f;
-    constexpr float nearPlane = 0.05f;
-    constexpr float farPlane = 100.0f;
-    const float focal = 1.0f / std::tan(shortAxisFov * 0.5f);
-    const float scaleX = focal * std::min(1.0f, 1.0f / aspect);
-    const float scaleY = focal * std::min(1.0f, aspect);
-    constexpr float zScale = farPlane / (nearPlane - farPlane);
-    // 前方为 -Z。clip.w = -z，透视除法后近、远平面的深度分别为 0、1。
-    // 视口高度取正，P 的第二列负责翻转 Y。
-    return {
-        scaleX, 0.0f, 0.0f, 0.0f,
-        0.0f, -scaleY, 0.0f, 0.0f,
-        0.0f, 0.0f, zScale, -1.0f,
-        0.0f, 0.0f, nearPlane * zScale, 0.0f,
-    };
+    Matrix4 projection = glm::perspectiveRH_ZO(shortAxisFov, std::max(1.0f, aspect), nearPlane, farPlane);
+    // 固定短边视场角。视口高度取正，由投影翻转 Y。
+    projection[1][1] *= -std::min(1.0f, aspect);
+    return projection;
+}
+//返回包围这个级联的球体的中心和半径，方便计算正交投影矩阵
+ModelCamera::FrustumSliceBounds ModelCamera::frustumSliceBounds(float nearDepth, float farDepth,
+                                                               float aspect) const noexcept {
+    const auto projection = projectionMatrix(aspect);
+    const float cornerSlope = glm::length(glm::vec2{1.0f / projection[0][0], 1.0f / projection[1][1]});
+    const float middle = (nearDepth + farDepth) * 0.5f;
+    const glm::vec3 center = position_ + forward() * middle;
+    const float radius = std::hypot(farDepth - middle, farDepth * cornerSlope);
+    return {center, radius};
 }
 
 void ModelCamera::move(float right, float ahead, float deltaSeconds) noexcept {
@@ -72,11 +62,7 @@ void ModelCamera::move(float right, float ahead, float deltaSeconds) noexcept {
 
     constexpr float radiiPerSecond = 1.0f;
     const float step = radiiPerSecond * deltaSeconds / length;
-    const auto direction = forward();
-    const auto lateral = rightDirection();
-    for (std::size_t i = 0; i < position_.size(); ++i) {
-        position_[i] += (ahead * direction[i] + right * lateral[i]) * step;
-    }
+    position_ += (ahead * forward() + right * rightDirection()) * step;
 }
 
 } // namespace dd_renderer

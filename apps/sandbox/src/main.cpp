@@ -8,11 +8,12 @@
 #include "dd/renderer/model_data.h"
 #include "dd/renderer/model_renderer.h"
 #include "dd/vulkan/win32_surface.h"
+#include <glm/ext/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <format>
 #endif
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -39,22 +40,18 @@ std::filesystem::path executableDirectory() {
 }
 // 将模型的包围中心放到指定世界坐标，并统一其显示半径。
 dd_renderer::Matrix4 placement(const dd_renderer::ModelData& data,
-                               const std::array<float, 3>& position, float radius) {
+                               const glm::vec3& position, float radius) {
     const float scale = radius / data.radius;
-    return {
-        scale, 0, 0, 0,
-        0, scale, 0, 0,
-        0, 0, scale, 0,
-        position[0] - scale * data.center[0],
-        position[1] - scale * data.center[1],
-        position[2] - scale * data.center[2], 1,
-    };
+    const glm::vec3 translation = position - scale * glm::make_vec3(data.center.data());
+    return glm::scale(glm::translate(glm::mat4{1.0f}, translation), glm::vec3{scale});
 }
 
 void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice) {
     const auto data = dd_renderer::loadGltf(executableDirectory() / "assets/models/flight_helmet/FlightHelmet.gltf");
     const auto helmet = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
     scene.addObject(helmet, placement(data, {0, 0, 0}, 1.0f));
+    scene.directionalLight().setDirection({-0.8f, -0.3f, -1.0f});
+    scene.directionalLight().setIntensity(3.0f);
     std::cout << "Flight Helmet: " << helmet->vertexCount() << " vertices, " << helmet->indexCount() / 3
               << " triangles, " << data.primitives.size() << " parts, " << data.materials.size() << " materials\n";
 }

@@ -1,6 +1,9 @@
 #include "model_pass.h"
+#include "shadow_pass.h"
 
 #include "dd/renderer/scene.h"
+
+#include <glm/gtc/type_ptr.hpp>
 
 #include <array>
 #include <cstddef>
@@ -31,7 +34,6 @@ constexpr std::uint32_t vertexCode[] = {
 constexpr std::uint32_t fragmentCode[] = {
 #include "model.frag.inc"
 };
-
 } // namespace
 
 ModelPass::ModelPass(VkDevice device, VkPhysicalDevice physicalDevice, const Scene& scene, std::uint32_t frameCount)
@@ -40,7 +42,7 @@ ModelPass::ModelPass(VkDevice device, VkPhysicalDevice physicalDevice, const Sce
 }
 
 void ModelPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView colorView,
-                       VkExtent2D extent, VkFormat colorFormat) {
+                       VkExtent2D extent, VkFormat colorFormat, const ShadowMap& shadow) {
     auto& depth = depthImages_[frameIndex];
     if (!depth || depth->extent().width != extent.width || depth->extent().height != extent.height) {
         depth = std::make_unique<dd_vulkan::Image>(device_, physicalDevice_, extent, depthFormat,
@@ -49,7 +51,7 @@ void ModelPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImage
     const auto objects = scene_.objects();
     if (!objects.empty() && (!pipeline_ || pipeline_->colorFormat() != colorFormat)) {
         // 所有 ModelTexture 的 set 0 布局相同，场景中的模型共用这条管线。
-        const VkDescriptorSetLayout setLayouts[] = {objects.front().model->texture().layout(), cameraResources_.layout()};
+        const VkDescriptorSetLayout setLayouts[] = {objects.front().model->texture().layout(), cameraResources_.layout(), shadow.layout};
         pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
             device_, colorFormat, vertexCode, fragmentCode,
             Model::modelVertexBindings, Model::modelVertexAttributes, pushRanges, setLayouts, depthFormat);
@@ -106,19 +108,20 @@ void ModelPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImage
     const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &scissor);
-    drawObjects(commands, cameraSet);
+    drawObjects(commands, cameraSet, shadow.set);
 
     vkCmdEndRendering(commands);
 }
 
-void ModelPass::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet) const {
+void ModelPass::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet, VkDescriptorSet shadowSet) const {
     const auto objects = scene_.objects();
     if (objects.empty()) return;
 
     const VkPipelineLayout layout = pipeline_->layout();
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
-    // set 1 是本帧相机，所有物体共享。
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &cameraSet, 0, nullptr);
+    // 本帧所有物体共享 set 1（相机）和 set 2（级联深度图与 CSM 参数）。
+    const VkDescriptorSet frameSets[] = {cameraSet, shadowSet};
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 2, frameSets, 0, nullptr);
 
     // 场景中所有物体共用这盏灯，每次录制只推送一次。
     const auto& light = scene_.directionalLight();
@@ -138,7 +141,7 @@ void ModelPass::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet)
             boundModel = &model;
         }
         vkCmdPushConstants(commands, layout, modelRange.stageFlags, modelRange.offset,
-                           modelRange.size, object.modelMatrix.data());
+                           modelRange.size, glm::value_ptr(object.modelMatrix));
         for (const auto& part : model.primitives()) {
             const VkDescriptorSet materialSet = model.texture(part.materialIndex).set();
             if (materialSet != boundMaterial) {
