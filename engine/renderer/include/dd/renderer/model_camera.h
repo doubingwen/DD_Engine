@@ -9,7 +9,16 @@ namespace dd_renderer {
 using Matrix4 = glm::mat4;
 static_assert(sizeof(Matrix4) == 16 * sizeof(float));
 
-/// 透视相机绕自身位置转向，沿当前视线和横向移动，位置以模型半径为单位。
+/// 一次渲染使用的相机位置和无抖动矩阵，供物体变换计算和相机 UBO 上传共用。
+struct CameraView {
+    glm::vec3 position;
+    Matrix4 view;
+    Matrix4 projection;
+    Matrix4 viewProjection;
+    Matrix4 inverseViewProjection;
+};
+
+/// 透视相机绕自身位置转向，沿当前视线和横向移动，位置使用世界坐标。
 class ModelCamera {
 public:
     struct FrustumSliceBounds {
@@ -22,12 +31,14 @@ public:
 
     ModelCamera() noexcept;
 
+    void setPose(const glm::vec3& position, const glm::vec3& target) noexcept;
     void look(float deltaX, float deltaY) noexcept;
     void move(float right, float ahead, float deltaSeconds) noexcept;
     [[nodiscard]] const glm::vec3& position() const noexcept { return position_; }
     [[nodiscard]] glm::vec3 forward() const noexcept;
     [[nodiscard]] Matrix4 viewMatrix() const noexcept;
     [[nodiscard]] static Matrix4 projectionMatrix(float aspect) noexcept;
+    [[nodiscard]] CameraView buildView(float aspect) const noexcept;
     // 深度沿相机前向为正，返回该视锥区间在世界空间中的包围球。
     [[nodiscard]] FrustumSliceBounds frustumSliceBounds(float nearDepth, float farDepth, float aspect) const noexcept;
 

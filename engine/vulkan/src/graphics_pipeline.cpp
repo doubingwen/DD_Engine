@@ -3,6 +3,8 @@
 #include "dd/vulkan/check_result.h"
 
 #include <optional>
+#include <iterator>
+#include <vector>
 
 namespace dd_vulkan {
 namespace {
@@ -37,8 +39,20 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
                                    std::span<const VkVertexInputBindingDescription> bindings,
                                    std::span<const VkVertexInputAttributeDescription> attributes,
                                    std::span<const VkPushConstantRange> pushConstantRanges,
-                                   std::span<const VkDescriptorSetLayout> setLayouts, VkFormat depthFormat)
-    : device_(device), colorFormat_(colorFormat) {
+                                   std::span<const VkDescriptorSetLayout> setLayouts, VkFormat depthFormat, SurfaceMode mode)
+    : GraphicsPipeline(device, colorFormat == VK_FORMAT_UNDEFINED ? std::span<const VkFormat>{}
+                       : std::span<const VkFormat>{&colorFormat, 1}, vertexCode, fragmentCode,
+                       bindings, attributes, pushConstantRanges, setLayouts, depthFormat, mode) {
+}
+
+GraphicsPipeline::GraphicsPipeline(VkDevice device, std::span<const VkFormat> colorFormats,
+                                   std::span<const std::uint32_t> vertexCode,
+                                   std::span<const std::uint32_t> fragmentCode,
+                                   std::span<const VkVertexInputBindingDescription> bindings,
+                                   std::span<const VkVertexInputAttributeDescription> attributes,
+                                   std::span<const VkPushConstantRange> pushConstantRanges,
+                                   std::span<const VkDescriptorSetLayout> setLayouts, VkFormat depthFormat, SurfaceMode mode)
+    : device_(device), colorFormat_(colorFormats.empty() ? VK_FORMAT_UNDEFINED : colorFormats.front()) {
     const ShaderModule vertexShader(device_, vertexCode);
     std::optional<ShaderModule> fragmentShader;
     if (!fragmentCode.empty()) fragmentShader.emplace(device_, fragmentCode);
@@ -83,7 +97,7 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
     const VkPipelineRasterizationStateCreateInfo rasterization{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .polygonMode = VK_POLYGON_MODE_FILL,
-        .cullMode = VK_CULL_MODE_NONE,
+        .cullMode = VK_CULL_MODE_BACK_BIT,
         .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
         .lineWidth = 1.0f,
     };
@@ -94,31 +108,40 @@ GraphicsPipeline::GraphicsPipeline(VkDevice device, VkFormat colorFormat,
     };
 	//混合状态，颜色附件得混合规则
     const VkPipelineColorBlendAttachmentState colorAttachment{
+        .blendEnable = mode == SurfaceMode::AlphaBlend,
+        .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .alphaBlendOp = VK_BLEND_OP_ADD,
         .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
                         | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
 	//混合状态结构体
-    const std::uint32_t colorAttachmentCount = colorFormat == VK_FORMAT_UNDEFINED ? 0u : 1u;
+    const auto colorAttachmentCount = static_cast<std::uint32_t>(colorFormats.size());
+    const std::vector<VkPipelineColorBlendAttachmentState> colorAttachments(colorAttachmentCount, colorAttachment);
     const VkPipelineColorBlendStateCreateInfo colorBlending{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = colorAttachmentCount,
-        .pAttachments = &colorAttachment,
+        .pAttachments = colorAttachments.data(),
     };
-    const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    const VkDynamicState dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                           VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE};
     const VkPipelineDynamicStateCreateInfo dynamicState{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
-        .dynamicStateCount = 2,
+        .dynamicStateCount = std::size(dynamicStates),
         .pDynamicStates = dynamicStates,
     };
     const VkPipelineDepthStencilStateCreateInfo depth{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-        .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE, .depthCompareOp = VK_COMPARE_OP_LESS,
+        .depthTestEnable = VK_TRUE, .depthWriteEnable = mode == SurfaceMode::Opaque, .depthCompareOp = VK_COMPARE_OP_LESS,
     };
     const VkPipelineRenderingCreateInfo rendering{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
         .colorAttachmentCount = colorAttachmentCount,
-        // 对应片元着色器 location = 0 的输出。
-        .pColorAttachmentFormats = &colorFormat_,
+        // 数组下标对应片元着色器输出的 location。
+        .pColorAttachmentFormats = colorFormats.data(),
         .depthAttachmentFormat = depthFormat,
     };
     const VkPipelineLayoutCreateInfo layoutInfo{

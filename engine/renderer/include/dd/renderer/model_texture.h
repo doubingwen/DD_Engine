@@ -2,18 +2,41 @@
 
 #include "dd/vulkan/device.h"
 #include "dd/vulkan/image.h"
+#include "dd/vulkan/upload_buffer.h"
 
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 namespace dd_renderer {
 
-/// 材质引用的 PNG；ORM 的 RGB 依次存储遮蔽、粗糙度和金属度。
+/// glTF 图像可指向外部文件或 GLB 中的一段编码数据。
+struct TextureSource {
+    std::filesystem::path path;
+    std::shared_ptr<const std::vector<std::uint8_t>> encoded;
+    bool operator==(const TextureSource&) const = default;
+};
+
+struct MaterialParameters {
+    float alphaCutoff = 0.0f;
+    float roughness = 1.0f;
+    float metallic = 1.0f;
+    float padding{};
+    std::array<float, 4> baseColor{1, 1, 1, 1};
+    std::array<float, 4> emission{};
+    bool operator==(const MaterialParameters&) const = default;
+};
+static_assert(sizeof(MaterialParameters) == 48);
+
+enum class AlphaMode { Opaque, Mask, Blend };
+
+/// 材质引用的纹理；ORM 的 RGB 依次存储遮蔽、粗糙度和金属度。
 struct Material {
-    std::filesystem::path diffuseTexturePath;
-    std::filesystem::path normalTexturePath;
-    std::filesystem::path ormTexturePath;
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    TextureSource diffuse, normal, orm, emissive;
+    MaterialParameters parameters;
+    bool doubleSided = false;
     bool operator==(const Material&) const = default;
 };
 
@@ -31,7 +54,8 @@ public:
 private:
     void release() noexcept;
     VkDevice device_;
-    std::array<std::unique_ptr<dd_vulkan::Image>, 3> images_;
+    dd_vulkan::UploadBuffer materialUniforms_;
+    std::array<std::unique_ptr<dd_vulkan::Image>, 4> images_;
     VkSampler sampler_{};
     VkDescriptorSetLayout layout_{};
     VkDescriptorPool pool_{};

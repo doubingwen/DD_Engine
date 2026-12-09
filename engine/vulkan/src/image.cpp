@@ -1,18 +1,23 @@
 #include "dd/vulkan/image.h"
 #include "dd/vulkan/check_result.h"
 
+#include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <stdexcept>
 
 namespace dd_vulkan {
 
 Image::Image(VkDevice device, VkPhysicalDevice physicalDevice, VkExtent2D extent,
-             VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, std::uint32_t arrayLayers)
-    : device_(device), extent_(extent) {
+             VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, std::uint32_t arrayLayers,
+             std::uint32_t mipLevels)
+    : device_(device), extent_(extent), mipLevels_(mipLevels) {
     if (arrayLayers == 0) throw std::invalid_argument("Image requires at least one array layer");
+    if (!extent.width || !extent.height || !mipLevels || mipLevels > std::bit_width(std::max(extent.width, extent.height)))
+        throw std::invalid_argument("Invalid image extent or mip level count");
     const VkImageCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = format,
-        .extent = {extent.width, extent.height, 1}, .mipLevels = 1, .arrayLayers = arrayLayers,
+        .extent = {extent.width, extent.height, 1}, .mipLevels = mipLevels, .arrayLayers = arrayLayers,
         .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -37,7 +42,7 @@ Image::Image(VkDevice device, VkPhysicalDevice physicalDevice, VkExtent2D extent
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = image_,
             .viewType = arrayLayers == 1 ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY,
             .format = format,
-            .subresourceRange = {.aspectMask = aspect, .levelCount = 1, .layerCount = arrayLayers},
+            .subresourceRange = {.aspectMask = aspect, .levelCount = mipLevels, .layerCount = arrayLayers},
         };
         checkVkResult(vkCreateImageView(device_, &viewInfo, nullptr, &view_), "vkCreateImageView");
         if (arrayLayers > 1) {

@@ -1,12 +1,13 @@
 #pragma once
 
 #include "dd/renderer/model_texture.h"
-#include "dd/vulkan/vertex_buffer.h"
+#include "dd/vulkan/mesh_buffers.h"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <glm/vec3.hpp>
 #include <span>
 #include <vector>
 
@@ -19,6 +20,7 @@ struct ModelPrimitive {
     std::uint32_t firstIndex;
     std::uint32_t indexCount;
     std::size_t materialIndex;
+    glm::vec3 center{}; // Local sort center for alpha blending.
 };
 
 /// 模型空间顶点。tangent.w 表示从法线和切线重建副切线时的符号。
@@ -37,7 +39,7 @@ public:
         {.binding = 0, .stride = sizeof(ModelVertex), .inputRate = VK_VERTEX_INPUT_RATE_VERTEX},
     };
 
-    // 对应 model.vert 的位置、UV、法线和切线输入。
+    // 对应 geometry.vert 的位置、UV、法线和切线输入。
     static constexpr VkVertexInputAttributeDescription modelVertexAttributes[] = {
         {.location = 0, .binding = 0, .format = VK_FORMAT_R32G32B32_SFLOAT, .offset = offsetof(ModelVertex, position)},
         {.location = 1, .binding = 0, .format = VK_FORMAT_R32G32_SFLOAT, .offset = offsetof(ModelVertex, uv)},
@@ -64,8 +66,7 @@ private:
     std::array<float, 3> boundsMax_{};
     std::size_t vertexCount_;
     std::uint32_t indexCount_;
-    dd_vulkan::VertexBuffer vertexBuffer_;
-    dd_vulkan::UploadBuffer indexBuffer_;
+    dd_vulkan::MeshBuffers meshBuffers_;
     std::vector<std::shared_ptr<ModelTexture>> textures_;
 };
 

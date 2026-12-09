@@ -23,17 +23,21 @@ public:
     Scene(const Scene&) = delete;
     Scene& operator=(const Scene&) = delete;
 
-    void addObject(std::shared_ptr<const Model> model, const Matrix4& modelMatrix);
+    std::size_t addObject(std::shared_ptr<const Model> model, const Matrix4& modelMatrix);
+    void setObjectTransform(std::size_t objectIndex, const Matrix4& modelMatrix);
     [[nodiscard]] std::span<const SceneObject> objects() const noexcept;
     [[nodiscard]] ModelCamera& activeCamera() noexcept;
     [[nodiscard]] const ModelCamera& activeCamera() const noexcept;
     [[nodiscard]] DirectionalLight& directionalLight() noexcept;
     [[nodiscard]] const DirectionalLight& directionalLight() const noexcept;
+    void setAmbientIntensity(float intensity) noexcept { ambientIntensity_ = intensity; }
+    [[nodiscard]] float ambientIntensity() const noexcept { return ambientIntensity_; }
 
 private:
     std::vector<SceneObject> objects_;
     ModelCamera camera_;
     DirectionalLight directionalLight_;
+    float ambientIntensity_ = 0.0f;
 };
 
 } // namespace dd_renderer

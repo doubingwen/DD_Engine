@@ -1,9 +1,7 @@
 #include "model_pass.h"
-#include "shadow_pass.h"
-
-#include "dd/renderer/scene.h"
-
-#include <glm/gtc/type_ptr.hpp>
+#include "../../engine/renderer/src/camera_gpu_resources.h"
+#include "../../engine/renderer/src/draw_scene_models.h"
+#include "../../engine/renderer/src/shadow_pass.h"
 
 #include <array>
 #include <cstddef>
@@ -18,13 +16,13 @@ struct alignas(16) DirectionalLightConstants {
     std::array<float, 3> direction;
     float intensity;
     std::array<float, 3> color;
-    float padding{};
+    float ambientIntensity;
 };
 static_assert(offsetof(DirectionalLightConstants, intensity) == 12);
 static_assert(offsetof(DirectionalLightConstants, color) == 16);
+static_assert(offsetof(DirectionalLightConstants, ambientIntensity) == 28);
 static_assert(sizeof(DirectionalLightConstants) == 32 && sizeof(Matrix4) == 64);
 
-constexpr VkPushConstantRange modelRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Matrix4)};
 constexpr VkPushConstantRange lightRange{VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(Matrix4), sizeof(DirectionalLightConstants)};
 constexpr VkPushConstantRange pushRanges[] = {modelRange, lightRange};
 
@@ -36,13 +34,12 @@ constexpr std::uint32_t fragmentCode[] = {
 };
 } // namespace
 
-ModelPass::ModelPass(VkDevice device, VkPhysicalDevice physicalDevice, const Scene& scene, std::uint32_t frameCount)
-    : device_(device), physicalDevice_(physicalDevice), scene_(scene),
-      cameraResources_(device, physicalDevice, frameCount), depthImages_(frameCount) {
+ModelPass::ModelPass(VkDevice device, VkPhysicalDevice physicalDevice, const Scene& scene, std::size_t frameCount)
+    : device_(device), physicalDevice_(physicalDevice), scene_(scene), depthImages_(frameCount) {
 }
 
 void ModelPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView colorView,
-                       VkExtent2D extent, VkFormat colorFormat, const ShadowMap& shadow) {
+                       VkExtent2D extent, VkFormat colorFormat, const CameraBindings& camera, const ShadowMap& shadow) {
     auto& depth = depthImages_[frameIndex];
     if (!depth || depth->extent().width != extent.width || depth->extent().height != extent.height) {
         depth = std::make_unique<dd_vulkan::Image>(device_, physicalDevice_, extent, depthFormat,
@@ -51,15 +48,11 @@ void ModelPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImage
     const auto objects = scene_.objects();
     if (!objects.empty() && (!pipeline_ || pipeline_->colorFormat() != colorFormat)) {
         // 所有 ModelTexture 的 set 0 布局相同，场景中的模型共用这条管线。
-        const VkDescriptorSetLayout setLayouts[] = {objects.front().model->texture().layout(), cameraResources_.layout(), shadow.layout};
+        const VkDescriptorSetLayout setLayouts[] = {objects.front().model->texture().layout(), camera.layout, shadow.layout};
         pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
             device_, colorFormat, vertexCode, fragmentCode,
             Model::modelVertexBindings, Model::modelVertexAttributes, pushRanges, setLayouts, depthFormat);
     }
-
-    // 当前帧槽的 fence 已完成，可安全更新 V 和 P。投影使用实际交换链尺寸。
-    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-    const VkDescriptorSet cameraSet = cameraResources_.update(frameIndex, scene_.activeCamera(), aspect);
 
     const VkRenderingAttachmentInfo colorAttachment{
         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -108,7 +101,7 @@ void ModelPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImage
     const VkRect2D scissor{.offset = {0, 0}, .extent = extent};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &scissor);
-    drawObjects(commands, cameraSet, shadow.set);
+    drawObjects(commands, camera.set, shadow.set);
 
     vkCmdEndRendering(commands);
 }
@@ -125,32 +118,10 @@ void ModelPass::drawObjects(VkCommandBuffer commands, VkDescriptorSet cameraSet,
 
     // 场景中所有物体共用这盏灯，每次录制只推送一次。
     const auto& light = scene_.directionalLight();
-    const DirectionalLightConstants lightData{light.direction(), light.intensity(), light.color()};
+    const DirectionalLightConstants lightData{light.direction(), light.intensity(), light.color(), scene_.ambientIntensity()};
     vkCmdPushConstants(commands, layout, lightRange.stageFlags, lightRange.offset, lightRange.size, &lightData);
 
-    const Model* boundModel = nullptr;
-    VkDescriptorSet boundMaterial = VK_NULL_HANDLE;
-    for (const auto& object : objects) {
-        const Model& model = *object.model;
-        if (boundModel != &model) {
-            // 同一模型的部件和实例共用几何缓冲。
-            const VkBuffer vertices = model.vertexBuffer();
-            const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(commands, 0, 1, &vertices, &offset);
-            vkCmdBindIndexBuffer(commands, model.indexBuffer(), 0, VK_INDEX_TYPE_UINT32);
-            boundModel = &model;
-        }
-        vkCmdPushConstants(commands, layout, modelRange.stageFlags, modelRange.offset,
-                           modelRange.size, glm::value_ptr(object.modelMatrix));
-        for (const auto& part : model.primitives()) {
-            const VkDescriptorSet materialSet = model.texture(part.materialIndex).set();
-            if (materialSet != boundMaterial) {
-                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &materialSet, 0, nullptr);
-                boundMaterial = materialSet;
-            }
-            vkCmdDrawIndexed(commands, part.indexCount, 1, part.firstIndex, 0, 0);
-        }
-    }
+    drawSceneModels(commands, layout, objects);
 }
 
 } // namespace dd_renderer

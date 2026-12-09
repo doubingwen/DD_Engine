@@ -16,7 +16,7 @@ struct WindowSize {
 /// 管理 Win32 窗口，处理窗口消息并提供原生窗口句柄和客户区尺寸。
 class Window {
 public:
-    explicit Window(const wchar_t* title);
+    explicit Window(const wchar_t* title, WindowSize initialClientSize = {960, 540});
     ~Window();
 
     Window(const Window&) = delete;

@@ -9,14 +9,17 @@
 namespace dd_renderer {
 namespace {
 
-/// 相机 UBO 与 model.vert 中的 std140 布局一致。
+/// 相机 UBO 与 camera.glsl 中的 std140 布局一致。
 struct CameraUniforms {
     Matrix4 V;
     Matrix4 P;
     std::array<float, 4> eye;
+    Matrix4 inverseVP;
+    std::array<float, 4> jitter;
 };
+static_assert(offsetof(CameraUniforms, jitter) == 208);
 static_assert(offsetof(CameraUniforms, V) == 0 && offsetof(CameraUniforms, P) == 64);
-static_assert(offsetof(CameraUniforms, eye) == 128 && sizeof(CameraUniforms) == 144);
+static_assert(offsetof(CameraUniforms, eye) == 128 && offsetof(CameraUniforms, inverseVP) == 144);
 
 } // namespace
 
@@ -27,7 +30,7 @@ CameraGpuResources::CameraGpuResources(VkDevice device, VkPhysicalDevice physica
         .binding = 0,
         .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
         .descriptorCount = 1,
-        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
     };
     const VkDescriptorSetLayoutCreateInfo layoutInfo{
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
@@ -83,16 +86,17 @@ void CameraGpuResources::release() noexcept {
     vkDestroyDescriptorSetLayout(device_, layout_, nullptr);
 }
 
-VkDescriptorSetLayout CameraGpuResources::layout() const noexcept {
-    return layout_;
-}
-
-VkDescriptorSet CameraGpuResources::update(std::size_t frameIndex, const ModelCamera& camera, float aspect) {
-    const auto& eye = camera.position();
-    const CameraUniforms uniforms{camera.viewMatrix(), camera.projectionMatrix(aspect), {eye[0], eye[1], eye[2], 1}};
+CameraBindings CameraGpuResources::update(std::size_t frameIndex, const CameraView& view, glm::vec2 jitterNdc) {
+    const CameraUniforms uniforms{
+        .V = view.view,
+        .P = view.projection,
+        .eye = {view.position.x, view.position.y, view.position.z, 1},
+        .inverseVP = view.inverseViewProjection,
+        .jitter = {jitterNdc.x, jitterNdc.y, 0, 0},
+    };
     auto& frame = frames_[frameIndex];
     frame.buffer->write(std::as_bytes(std::span{&uniforms, 1}));
-    return frame.set;
+    return {layout_, frame.set};
 }
 
 } // namespace dd_renderer

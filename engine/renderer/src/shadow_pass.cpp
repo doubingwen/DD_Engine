@@ -1,4 +1,5 @@
 #include "shadow_pass.h"
+#include "draw_scene_models.h"
 
 #include "dd/renderer/scene.h"
 #include "dd/vulkan/check_result.h"
@@ -28,6 +29,9 @@ constexpr VkPushConstantRange transformRange{VK_SHADER_STAGE_VERTEX_BIT, 0, 2 * 
 constexpr std::uint32_t vertexCode[] = {
 #include "shadow.vert.inc"
 };
+constexpr std::uint32_t fragmentCode[] = {
+#include "shadow.frag.inc"
+};
 
 VkFormat chooseShadowFormat(VkPhysicalDevice device) {
     for (VkFormat format : {VK_FORMAT_D16_UNORM, VK_FORMAT_D32_SFLOAT}) {
@@ -42,7 +46,7 @@ VkFormat chooseShadowFormat(VkPhysicalDevice device) {
     throw std::runtime_error("No sampleable depth format for the shadow map");
 }
 
-// 与 model.frag 中的 std140 ShadowCascades 对齐。
+// 与 lighting.frag 中的 std140 ShadowCascades 对齐。
 struct alignas(16) CascadeUniforms {
     std::array<Matrix4, cascadeCount> lightVP;
     std::array<float, cascadeCount> splitDepths;
@@ -164,8 +168,6 @@ void depthBarrier(VkCommandBuffer commands, VkImage image, VkImageLayout oldLayo
 
 ShadowPass::ShadowPass(VkDevice device, VkPhysicalDevice physicalDevice, const Scene& scene, std::size_t frameCount)
     : device_(device), scene_(scene), depthFormat_(chooseShadowFormat(physicalDevice)),
-      pipeline_(device, VK_FORMAT_UNDEFINED, vertexCode, {}, Model::modelVertexBindings,
-                std::span{Model::modelVertexAttributes}.first<1>(), std::span{&transformRange, 1}, {}, depthFormat_),
       frames_(frameCount) {
     using dd_vulkan::checkVkResult;
     const VkDescriptorSetLayoutBinding bindings[] = {
@@ -214,7 +216,15 @@ void ShadowPass::releaseDescriptors() noexcept {
     vkDestroyDescriptorSetLayout(device_, layout_, nullptr);
 }
 
-ShadowMap ShadowPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkExtent2D extent) const {
+ShadowMap ShadowPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkExtent2D extent) {
+    const auto objects = scene_.objects();
+    if (!objects.empty() && !pipeline_) {
+        const VkDescriptorSetLayout materialLayout = objects.front().model->texture().layout();
+        pipeline_ = std::make_unique<dd_vulkan::GraphicsPipeline>(
+            device_, VK_FORMAT_UNDEFINED, vertexCode, fragmentCode, Model::modelVertexBindings,
+            std::span{Model::modelVertexAttributes}.first<2>(), std::span{&transformRange, 1},
+            std::span{&materialLayout, 1}, depthFormat_);
+    }
     const auto& frame = frames_[frameIndex];
     const auto& map = *frame.depth;
     const CascadeUniforms cascades = buildCascades(scene_, extent);
@@ -226,7 +236,7 @@ ShadowMap ShadowPass::record(VkCommandBuffer commands, std::size_t frameIndex, V
                  VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
     const VkRect2D area{{0, 0}, shadowExtent};
-    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_.handle());
+    if (pipeline_) vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_->handle());
     const VkViewport viewport{0, 0, static_cast<float>(shadowExtent.width), static_cast<float>(shadowExtent.height), 0, 1};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &area);
@@ -240,16 +250,10 @@ ShadowMap ShadowPass::record(VkCommandBuffer commands, std::size_t frameIndex, V
         const VkRenderingInfo rendering{.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
             .renderArea = area, .layerCount = 1, .pDepthAttachment = &depth};
         vkCmdBeginRendering(commands, &rendering);
-        vkCmdPushConstants(commands, pipeline_.layout(), VK_SHADER_STAGE_VERTEX_BIT,
-                           0, sizeof(Matrix4), glm::value_ptr(cascades.lightVP[index]));
-        for (const auto& object : scene_.objects()) {
-            const VkBuffer vertices = object.model->vertexBuffer();
-            const VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(commands, 0, 1, &vertices, &offset);
-            vkCmdBindIndexBuffer(commands, object.model->indexBuffer(), 0, VK_INDEX_TYPE_UINT32);
-            vkCmdPushConstants(commands, pipeline_.layout(), VK_SHADER_STAGE_VERTEX_BIT,
-                               sizeof(Matrix4), sizeof(Matrix4), glm::value_ptr(object.modelMatrix));
-            vkCmdDrawIndexed(commands, object.model->indexCount(), 1, 0, 0, 0);
+        if (!objects.empty()) {
+            vkCmdPushConstants(commands, pipeline_->layout(), VK_SHADER_STAGE_VERTEX_BIT,
+                               0, sizeof(Matrix4), glm::value_ptr(cascades.lightVP[index]));
+            drawSceneModels(commands, pipeline_->layout(), objects, sizeof(Matrix4));
         }
         vkCmdEndRendering(commands);
     }

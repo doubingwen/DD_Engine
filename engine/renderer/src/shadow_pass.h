@@ -13,7 +13,7 @@ namespace dd_renderer {
 
 class Scene;
 
-/// ModelPass 的 set 2：binding 0 是级联深度图数组，binding 1 是 CSM 参数。
+/// LightingPass 的 set 2：binding 0 是级联深度图数组，binding 1 是 CSM 参数。
 struct ShadowMap {
     VkDescriptorSetLayout layout;
     VkDescriptorSet set;
@@ -25,7 +25,7 @@ public:
     ShadowPass(VkDevice device, VkPhysicalDevice physicalDevice, const Scene& scene, std::size_t frameCount);
     ~ShadowPass();
     // 调用前帧槽已空闲，返回的深度图处于 DEPTH_STENCIL_READ_ONLY_OPTIMAL 布局。
-    ShadowMap record(VkCommandBuffer commands, std::size_t frameIndex, VkExtent2D extent) const;
+    ShadowMap record(VkCommandBuffer commands, std::size_t frameIndex, VkExtent2D extent);
 
 private:
     struct Frame {
@@ -37,7 +37,7 @@ private:
     VkDevice device_;
     const Scene& scene_;
     VkFormat depthFormat_;
-    dd_vulkan::GraphicsPipeline pipeline_;
+    std::unique_ptr<dd_vulkan::GraphicsPipeline> pipeline_;
     std::vector<Frame> frames_;
     VkDescriptorSetLayout layout_{};
     VkDescriptorPool pool_{};

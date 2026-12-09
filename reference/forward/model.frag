@@ -1,5 +1,9 @@
 #version 450
 #extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "../../shaders/mapped_normal.glsl"
+#include "../../shaders/material_alpha.glsl"
 
 layout(location = 0) in vec2 uv;
 layout(location = 1) in vec3 worldPosition;
@@ -10,6 +14,7 @@ layout(location = 5) in float viewDepth;
 layout(set = 0, binding = 0) uniform sampler2D baseColor;
 layout(set = 0, binding = 1) uniform sampler2D normalMap;
 layout(set = 0, binding = 2) uniform sampler2D ormMap;
+layout(set = 0, binding = 4) uniform sampler2D emissiveMap;
 layout(set = 2, binding = 0) uniform texture2DArray shadowDepth;
 layout(set = 2, binding = 1, std140, column_major) uniform ShadowCascades {
     mat4 lightVP[4];
@@ -24,26 +29,10 @@ layout(push_constant, std430) uniform DirectionalLightConstants {
     layout(offset = 64) vec3 direction;
     float intensity;
     vec3 color;
+    float ambientIntensity;
 } light;
 
 const float PI = 3.14159265;
-
-vec3 mappedNormal(vec3 N, vec3 tangentNormal, vec3 dpdx, vec3 dpdy, vec2 duvdx, vec2 duvdy) {
-    vec3 T = worldTangent.xyz;
-    float handedness = worldTangent.w;
-    if (handedness == 0.0) {
-        // 未提供切线的网格从同一三角形的位置和 UV 导数重建。
-        float det = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
-        if (abs(det) < 1e-12) return N;
-        T = (dpdx * duvdy.y - dpdy * duvdx.y) / det;
-        vec3 B = (dpdy * duvdx.x - dpdx * duvdy.x) / det;
-        handedness = sign(dot(cross(N, T), B));
-    }
-    T -= N * dot(N, T);
-    if (dot(T, T) < 1e-12) return N;
-    T = normalize(T);
-    return normalize(mat3(T, handedness * cross(N, T), N) * tangentNormal);
-}
 
 // 直接光的微表面 BRDF：GGX 分布、Smith 可见性和 Schlick 菲涅耳。
 vec3 directBRDF(vec3 albedo, float roughness, float metallic, vec3 N, vec3 V, vec3 L) {
@@ -119,14 +108,15 @@ float shadowVisibility(vec3 geometricNormal, vec3 L, vec3 dpdx, vec3 dpdy) {
 }
 
 void main() {
-    vec4 albedo = texture(baseColor, uv);
+    vec4 albedo = texture(baseColor, uv) * material.baseColorFactor;
     vec3 tangentNormal = texture(normalMap, uv).rgb * 2.0 - 1.0;
-    vec3 orm = texture(ormMap, uv).rgb;
+    vec3 orm = texture(ormMap, uv).rgb * vec3(1.0, material.roughness, material.metallic);
     float roughness = clamp(orm.g, 0.045, 1.0);
     float metallic = orm.b;
     vec3 dpdx = dFdx(worldPosition), dpdy = dFdy(worldPosition);
     vec3 geometricNormal = normalize(dot(worldNormal, worldNormal) > 0.0 ? worldNormal : cross(dpdx, dpdy));
-    vec3 N = mappedNormal(geometricNormal, tangentNormal, dpdx, dpdy, dFdx(uv), dFdy(uv));
+    vec3 N = mappedNormal(geometricNormal, worldTangent, tangentNormal, dpdx, dpdy, dFdx(uv), dFdy(uv));
+    if (albedo.a < material.alphaCutoff) discard;
     vec3 V = normalize(toCamera);
     if (dot(geometricNormal, V) < 0.0) {
         geometricNormal = -geometricNormal;
@@ -141,6 +131,7 @@ void main() {
         direct = directBRDF(albedo.rgb, roughness, metallic, N, V, L)
                * radiance * NoL * shadow;
     }
-    // ORM.r 用于间接光遮蔽；当前仅计算方向光的直接贡献。
-    outColor = vec4(direct, albedo.a);
+    // 室内预览的环境补光，由 ORM.r 调节。
+    vec3 ambient = albedo.rgb * orm.r * light.ambientIntensity;
+    outColor = vec4(direct + ambient + texture(emissiveMap, uv).rgb * material.emission.rgb, albedo.a);
 }

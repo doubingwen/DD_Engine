@@ -1,6 +1,7 @@
 add_library(dd_vulkan STATIC
     include/dd/vulkan/check_result.h
     include/dd/vulkan/device.h
+    include/dd/vulkan/mesh_buffers.h
     include/dd/vulkan/graphics_pipeline.h
     include/dd/vulkan/image.h
     include/dd/vulkan/instance.h
@@ -11,6 +12,7 @@ add_library(dd_vulkan STATIC
     include/dd/vulkan/vertex_buffer.h
     src/check_result.cpp
     src/device.cpp
+    src/mesh_buffers.cpp
     src/graphics_pipeline.cpp
     src/image.cpp
     src/instance.cpp

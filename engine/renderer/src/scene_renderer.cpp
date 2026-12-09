@@ -1,7 +1,11 @@
-#include "dd/renderer/model_renderer.h"
+#include "dd/renderer/scene_renderer.h"
 
-#include "model_pass.h"
+#include "camera_gpu_resources.h"
+#include "geometry_pass.h"
+#include "lighting_pass.h"
 #include "shadow_pass.h"
+#include "taa_pass.h"
+#include "transparent_pass.h"
 #include "dd/vulkan/check_result.h"
 
 #include <cstdint>
@@ -52,9 +56,9 @@ void transitionSwapchainImage(VkCommandBuffer commands, VkImage image, ImageAcce
 
 using dd_vulkan::checkVkResult;
 
-ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
+SceneRenderer::SceneRenderer(const dd_vulkan::Device& device,
                              VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Scene& scene)
-    : device_(device), physicalDevice_(physicalDevice), surface_(surface) {
+    : device_(device), physicalDevice_(physicalDevice), surface_(surface), scene_(scene) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -81,23 +85,27 @@ ModelRenderer::ModelRenderer(const dd_vulkan::Device& device,
             checkVkResult(vkCreateFence(handle, &fenceInfo, nullptr, &frame.submissionFinished), "vkCreateFence");
         }
 
-        shadowPass_ = std::make_unique<ShadowPass>(handle, physicalDevice_, scene, frames_.size());
-        modelPass_ = std::make_unique<ModelPass>(handle, physicalDevice_, scene,
+        cameraResources_ = std::make_unique<CameraGpuResources>(handle, physicalDevice_,
             static_cast<std::uint32_t>(frames_.size()));
+        shadowPass_ = std::make_unique<ShadowPass>(handle, physicalDevice_, scene_, frames_.size());
+        geometryPass_ = std::make_unique<GeometryPass>(handle, physicalDevice_, scene_, frames_.size());
+        transparentPass_ = std::make_unique<TransparentPass>(handle, geometryPass_->depthFormat());
+        taaPass_ = std::make_unique<TAAPass>(handle, physicalDevice_);
+        lightingPass_ = std::make_unique<LightingPass>(handle, static_cast<std::uint32_t>(frames_.size()));
     } catch (...) {
         releaseFrameResources();
         throw;
     }
 }
 
-ModelRenderer::~ModelRenderer() {
+SceneRenderer::~SceneRenderer() {
     vkDeviceWaitIdle(device_.handle());
-    modelPass_.reset();
+    lightingPass_.reset();
     swapchain_.reset();
     releaseFrameResources();
 }
 
-void ModelRenderer::releaseFrameResources() noexcept {
+void SceneRenderer::releaseFrameResources() noexcept {
     const VkDevice handle = device_.handle();
     for (const auto& frame : frames_) {
         vkDestroyFence(handle, frame.submissionFinished, nullptr);
@@ -107,7 +115,20 @@ void ModelRenderer::releaseFrameResources() noexcept {
     vkDestroyCommandPool(handle, commandPool_, nullptr);
 }
 
-void ModelRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
+void SceneRenderer::resetTemporalHistory() noexcept {
+    previousMVP_.clear();
+    jitterIndex_ = 0;
+    historyValid_ = false;
+}
+
+void SceneRenderer::setTaaEnabled(bool enabled) noexcept {
+    if (taaEnabled_ != enabled) {
+        taaEnabled_ = enabled;
+        resetTemporalHistory();
+    }
+}
+
+void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
                                    VkExtent2D extent, VkFormat colorFormat) {
     const VkCommandBuffer commands = frames_[frameIndex].commands;
     checkVkResult(vkResetCommandBuffer(commands, 0), "vkResetCommandBuffer");
@@ -117,16 +138,32 @@ void ModelRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
     };
     checkVkResult(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
 
+    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    const CameraView view = scene_.activeCamera().buildView(aspect);
+    const glm::vec2 jitter = taaEnabled_ ? TAAPass::jitterNdc(jitterIndex_, extent) : glm::vec2(0.0f);
+    const CameraBindings cameraBindings = cameraResources_->update(frameIndex, view, jitter);
+    const auto objects = scene_.objects();
+    previousMVP_.resize(objects.size(), Matrix4{0.0f});
+    currentMVP_.resize(objects.size());
+    for (std::size_t i = 0; i < objects.size(); ++i)
+        currentMVP_[i] = view.viewProjection * objects[i].modelMatrix;
     const ShadowMap shadow = shadowPass_->record(commands, frameIndex, extent);
+    const GBuffer& gbuffer = geometryPass_->record(commands, frameIndex, extent, cameraBindings, previousMVP_);
 
     transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);
-    modelPass_->record(commands, frameIndex, image.view, extent, colorFormat, shadow);
+    const VkImageView litColor = taaEnabled_ ? taaPass_->prepareLightingTarget(commands, frameIndex, extent) : image.view;
+    const VkFormat litFormat = taaEnabled_ ? TAAPass::hdrFormat : colorFormat;
+    lightingPass_->record(commands, frameIndex, litColor, extent, litFormat, gbuffer, cameraBindings, shadow, scene_);
+    transparentPass_->record(commands, litColor, litFormat, gbuffer.depth.view(), extent, scene_, view.view, cameraBindings, shadow);
+    if (taaEnabled_) {
+        taaPass_->record(commands, frameIndex, gbuffer, image.view, colorFormat, historyValid_);
+    }
     transitionSwapchainImage(commands, image.handle, colorAttachmentWrite, readyForPresent);
 
     checkVkResult(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
 }
 
-bool ModelRenderer::draw(VkExtent2D windowExtent) {
+bool SceneRenderer::draw(VkExtent2D windowExtent) {
     if (windowExtent.width == 0 || windowExtent.height == 0) {
         return false;
     }
@@ -143,6 +180,7 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
         }
 		//创建新的交换链
         swapchain_ = std::make_unique<dd_vulkan::Swapchain>(device_, physicalDevice_, surface_, windowExtent);
+        resetTemporalHistory();
         windowExtent_ = windowExtent;
     }
 
@@ -203,6 +241,9 @@ bool ModelRenderer::draw(VkExtent2D windowExtent) {
     // 取图超时或交换链过期会提前返回，确定要提交时才重置栅栏。
     checkVkResult(vkResetFences(handle, 1, &frame.submissionFinished), "vkResetFences");
     checkVkResult(vkQueueSubmit2(device_.graphicsQueue(), 1, &submitInfo, frame.submissionFinished), "vkQueueSubmit2");
+    previousMVP_.swap(currentMVP_);
+    historyValid_ = taaEnabled_;
+    ++jitterIndex_;
     frameIndex_ = (frameIndex_ + 1) % frames_.size();
 
     // 呈现队列等待绘制完成信号量，CPU 可以继续准备下一帧。

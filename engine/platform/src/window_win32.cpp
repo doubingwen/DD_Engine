@@ -20,6 +20,12 @@ LRESULT CALLBACK Window::windowProcedure(HWND window, UINT message, WPARAM wPara
     }
     auto* self = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (self) {
+        if (message == WM_DPICHANGED) {
+            const auto& area = *reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(window, nullptr, area.left, area.top, area.right - area.left, area.bottom - area.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0;
+        }
         if (message == WM_RBUTTONDOWN) {
             SetCapture(window);
             self->mouseLooking_ = GetCapture() == window;
@@ -80,18 +86,29 @@ ATOM registerWindowClass(HINSTANCE module, WNDPROC procedure) {
 
 } // namespace
 
-Window::Window(const wchar_t* title) : module_(GetModuleHandleW(nullptr)) {
+Window::Window(const wchar_t* title, WindowSize initialClientSize) : module_(GetModuleHandleW(nullptr)) {
     if (!module_) {
         throwLastError("GetModuleHandleW");
     }
 
     const ATOM windowClass = registerWindowClass(module_, windowProcedure);
-    window_ = CreateWindowExW(
-        0, MAKEINTATOM(windowClass), title, WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 960, 540, nullptr, nullptr, module_, this);
-    if (!window_) {
+    constexpr DWORD style = WS_OVERLAPPEDWINDOW;
+    HWND window = CreateWindowExW(
+        0, MAKEINTATOM(windowClass), title, style,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, module_, this);
+    if (!window) {
         throwLastError("CreateWindowExW");
     }
+    // Use the DPI of the monitor Windows chose for this window.
+    RECT bounds{0, 0, static_cast<LONG>(initialClientSize.width), static_cast<LONG>(initialClientSize.height)};
+    if (!AdjustWindowRectExForDpi(&bounds, style, FALSE, 0, GetDpiForWindow(window)) ||
+        !SetWindowPos(window, nullptr, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
+                      SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)) {
+        const DWORD error = GetLastError();
+        DestroyWindow(window);
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Set initial window size");
+    }
+    window_ = window;
 }
 
 Window::~Window() {

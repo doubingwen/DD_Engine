@@ -5,11 +5,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <limits>
 #include <map>
 #include <stdexcept>
 
 namespace dd_renderer {
+
+ModelData loadModel(const std::filesystem::path& path) {
+    auto extension = path.extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".obj") return loadObj(path);
+    if (extension == ".gltf" || extension == ".glb") return loadGltf(path);
+    throw std::runtime_error("Unsupported model format: " + path.string());
+}
 
 ModelData loadObj(const std::filesystem::path& path) {
     tinyobj::ObjReader reader;
@@ -20,6 +30,7 @@ ModelData loadObj(const std::filesystem::path& path) {
     const auto& materials = reader.GetMaterials();
     ModelData model;
     auto& material = model.materials.emplace_back();
+    material.parameters.metallic = 0.0f;
     std::map<std::pair<int, int>, std::uint32_t> vertexIndices;
     for (const auto& shape : reader.GetShapes()) {
         for (const int id : shape.mesh.material_ids) {
@@ -27,10 +38,10 @@ ModelData loadObj(const std::filesystem::path& path) {
                 throw std::runtime_error("OBJ requires a diffuse texture: " + path.string());
             }
             const auto texture = path.parent_path() / materials[id].diffuse_texname;
-            if (!material.diffuseTexturePath.empty() && texture != material.diffuseTexturePath) {
+            if (!material.diffuse.path.empty() && texture != material.diffuse.path) {
                 throw std::runtime_error("This renderer supports a single diffuse texture");
             }
-            material.diffuseTexturePath = texture;
+            material.diffuse.path = texture;
         }
         for (const auto& corner : shape.mesh.indices) {
             const int pos = corner.vertex_index;
@@ -49,7 +60,7 @@ ModelData loadObj(const std::filesystem::path& path) {
             model.indices.push_back(it->second);
         }
     }
-    if (model.vertices.empty() || material.diffuseTexturePath.empty() ||
+    if (model.vertices.empty() || material.diffuse.path.empty() ||
         model.indices.size() > std::numeric_limits<std::uint32_t>::max()) {
         throw std::runtime_error("Invalid textured OBJ mesh: " + path.string());
     }

@@ -6,7 +6,6 @@
 #include <span>
 
 namespace dd_vulkan {
-
 /// 创建指定用途的 VkBuffer，分配并绑定 CPU 可写的内存，在构造时将传入的数据复制进去。
 class UploadBuffer {
 public:

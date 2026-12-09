@@ -6,11 +6,13 @@
 #ifdef _WIN32
 #include "dd/platform/window.h"
 #include "dd/renderer/model_data.h"
-#include "dd/renderer/model_renderer.h"
+#include "dd/renderer/scene_renderer.h"
 #include "dd/vulkan/win32_surface.h"
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #endif
 
 #include <algorithm>
@@ -38,21 +40,33 @@ std::filesystem::path executableDirectory() {
         path.resize(path.size() * 2);
     }
 }
-// 将模型的包围中心放到指定世界坐标，并统一其显示半径。
-dd_renderer::Matrix4 placement(const dd_renderer::ModelData& data,
-                               const glm::vec3& position, float radius) {
-    const float scale = radius / data.radius;
-    const glm::vec3 translation = position - scale * glm::make_vec3(data.center.data());
-    return glm::scale(glm::translate(glm::mat4{1.0f}, translation), glm::vec3{scale});
+std::filesystem::path startupModel() {
+    const auto assets = executableDirectory() / "assets";
+    std::ifstream config(assets / "startup-scenes.txt");
+    for (std::string line; std::getline(config, line);) {
+        const auto path = assets / line;
+        if (std::filesystem::is_regular_file(path)) return path;
+    }
+    throw std::runtime_error("No installed model in assets/startup-scenes.txt. Pass a model path to dd_sandbox.");
 }
 
-void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice) {
-    const auto data = dd_renderer::loadGltf(executableDirectory() / "assets/models/flight_helmet/FlightHelmet.gltf");
-    const auto helmet = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
-    scene.addObject(helmet, placement(data, {0, 0, 0}, 1.0f));
+void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
+                   const std::filesystem::path& path) {
+    std::cout << "Loading " << path << std::endl;
+    const auto data = dd_renderer::loadModel(path);
+    const auto model = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
+    scene.addObject(model, dd_renderer::Matrix4{1.0f});
+    if (data.camera) {
+        scene.activeCamera().setPose(data.camera->position, data.camera->position + data.camera->forward);
+    } else {
+        const auto center = glm::make_vec3(data.center.data());
+        const auto position = center - scene.activeCamera().forward() * (3.0f * data.radius);
+        scene.activeCamera().setPose(position, center);
+    }
+    scene.setAmbientIntensity(0.18f);
     scene.directionalLight().setDirection({-0.8f, -0.3f, -1.0f});
     scene.directionalLight().setIntensity(3.0f);
-    std::cout << "Flight Helmet: " << helmet->vertexCount() << " vertices, " << helmet->indexCount() / 3
+    std::cout << "Model loaded: " << model->vertexCount() << " vertices, " << model->indexCount() / 3
               << " triangles, " << data.primitives.size() << " parts, " << data.materials.size() << " materials\n";
 }
 #endif
@@ -82,7 +96,7 @@ void printPhysicalDevices(const std::vector<dd_vulkan::PhysicalDeviceInfo>& devi
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
 #ifdef NDEBUG
     constexpr bool enableValidation = false;
 #else
@@ -96,7 +110,7 @@ int main() {
 
 #ifdef _WIN32
         constexpr wchar_t windowTitle[] = L"DD_Engine Sandbox";
-        dd_platform::Window window(windowTitle);
+        dd_platform::Window window(windowTitle, {2560, 1440});
         const dd_vulkan::Instance instance(
             enableValidation, dd_vulkan::Win32Surface::requiredInstanceExtensions());
 #else
@@ -131,11 +145,14 @@ int main() {
         std::cout << "Presentation queue acquired (family " << device.presentQueueFamilyIndex()
                   << ", queue 0)\n";
         dd_renderer::Scene scene;
-        populateScene(scene, device, physicalDevice.handle);
-        dd_renderer::ModelRenderer renderer(device, physicalDevice.handle, surface.handle(), scene);
-        std::cout << "Camera: hold right mouse and drag to look, WASD to move" << std::endl;
+        if (argc > 2) throw std::runtime_error("Usage: dd_sandbox [model-file]");
+        populateScene(scene, device, physicalDevice.handle, argc == 2 ? std::filesystem::path(argv[1]) : startupModel());
+        dd_renderer::SceneRenderer renderer(device, physicalDevice.handle, surface.handle(), scene);
+        std::cout << "Camera: hold right mouse and drag to look, WASD to move, T to toggle TAA" << std::endl;
         window.show();
 
+        bool taaEnabled = true;
+        bool previousT = false;
         bool firstFramePresented = false;
         using Clock = std::chrono::steady_clock;
         auto lastFrame = Clock::now();
@@ -154,6 +171,12 @@ int main() {
             const auto now = Clock::now();
             const std::chrono::duration<float> elapsed = now - lastFrame;
             lastFrame = now;
+            const bool tDown = window.keyDown('T');
+            if (tDown && !previousT) {
+                taaEnabled = !taaEnabled;
+                renderer.setTaaEnabled(taaEnabled);
+            }
+            previousT = tDown;
             const auto mouse = window.takeMouseLookDelta();
             auto& camera = scene.activeCamera();
             camera.look(static_cast<float>(mouse.x), static_cast<float>(mouse.y));
@@ -167,7 +190,7 @@ int main() {
             const std::chrono::duration<double> sampleDuration = sampleEnd - fpsSampleStart;
             if (sampleDuration >= std::chrono::seconds(1)) {
                 const double fps = presentedFrames / sampleDuration.count();
-                const auto title = std::format(L"{} | {:.1f} FPS", windowTitle, fps);
+                const auto title = std::format(L"{} | {:.1f} FPS | TAA {}", windowTitle, fps, taaEnabled ? L"ON" : L"OFF");
                 window.setTitle(title.c_str());
                 fpsSampleStart = sampleEnd;
                 presentedFrames = 0;

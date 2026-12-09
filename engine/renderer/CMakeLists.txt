@@ -11,9 +11,22 @@ if(NOT glm_FOUND)
 endif()
 
 set(model_shaders
-    "${PROJECT_SOURCE_DIR}/shaders/model.vert"
-    "${PROJECT_SOURCE_DIR}/shaders/model.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/lighting.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/lighting.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/taa.frag"
     "${PROJECT_SOURCE_DIR}/shaders/shadow.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/shadow.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/transparent.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/transparent.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/geometry.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/geometry.frag"
+)
+set(model_shader_includes
+    "${PROJECT_SOURCE_DIR}/shaders/model_vertex.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/surface_lighting.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/camera.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/mapped_normal.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/material_alpha.glsl"
 )
 
 foreach(shader IN LISTS model_shaders)
@@ -24,7 +37,7 @@ foreach(shader IN LISTS model_shaders)
         OUTPUT "${shader_header}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
         COMMAND Vulkan::glslc --target-env=vulkan1.3 -mfmt=num -o "${shader_header}" "${shader}"
-        DEPENDS Vulkan::glslc "${shader}"
+        DEPENDS Vulkan::glslc "${shader}" ${model_shader_includes}
         COMMENT "Compiling ${shader_name}"
         VERBATIM
     )
@@ -33,7 +46,7 @@ endforeach()
 
 add_library(dd_renderer STATIC
     include/dd/renderer/directional_light.h
-    include/dd/renderer/model_renderer.h
+    include/dd/renderer/scene_renderer.h
     include/dd/renderer/model.h
     include/dd/renderer/model_data.h
     include/dd/renderer/model_texture.h
@@ -48,12 +61,22 @@ add_library(dd_renderer STATIC
     src/camera_gpu_resources.cpp
     src/camera_gpu_resources.h
     src/model_texture.cpp
-    src/model_renderer.cpp
-    src/model_pass.h
-    src/model_pass.cpp
+    src/scene_renderer.cpp
+    src/draw_scene_models.h
+    src/draw_scene_models.cpp
+    src/geometry_pass.h
+    src/geometry_pass.cpp
+    src/transparent_pass.h
+    src/transparent_pass.cpp
+    src/directional_light_constants.h
+    src/lighting_pass.h
+    src/lighting_pass.cpp
+    src/taa_pass.h
+    src/taa_pass.cpp
     src/shadow_pass.h
     src/shadow_pass.cpp
     ${model_shaders}
+    ${model_shader_includes}
     ${model_shader_headers}
 )
 add_library(dd::renderer ALIAS dd_renderer)

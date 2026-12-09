@@ -24,6 +24,7 @@ public:
     [[nodiscard]] VkDevice handle() const noexcept;
     [[nodiscard]] VkQueue graphicsQueue() const noexcept;
     [[nodiscard]] VkQueue presentQueue() const noexcept;
+    [[nodiscard]] float maxSamplerAnisotropy() const noexcept;
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
@@ -32,6 +33,7 @@ private:
     std::size_t physicalDeviceIndex_ = 0;
     std::uint32_t graphicsQueueFamilyIndex_ = 0;
     std::uint32_t presentQueueFamilyIndex_ = 0;
+    float maxSamplerAnisotropy_ = 1.0f;
 };
 
 } // namespace dd_vulkan

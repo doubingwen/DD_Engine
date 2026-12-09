@@ -112,10 +112,20 @@ Device::Device(const std::vector<PhysicalDeviceInfo>& physicalDevices, VkSurface
         .synchronization2 = VK_TRUE,
         .dynamicRendering = VK_TRUE,
     };
+    const auto& selectedDevice = physicalDevices[physicalDeviceIndex_];
+    VkPhysicalDeviceFeatures supportedFeatures{};
+    vkGetPhysicalDeviceFeatures(selectedDevice.handle, &supportedFeatures);
+    const VkPhysicalDeviceFeatures enabledFeatures{
+        .samplerAnisotropy = supportedFeatures.samplerAnisotropy,
+    };
+    if (enabledFeatures.samplerAnisotropy)
+        maxSamplerAnisotropy_ = selectedDevice.properties.limits.maxSamplerAnisotropy;
+
     VkDeviceCreateInfo deviceInfo{
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = sharedFamily ? 1u : 2u,
         .pQueueCreateInfos = queueInfos,
+        .pEnabledFeatures = &enabledFeatures,
     };
     if (surface != VK_NULL_HANDLE) {
         deviceInfo.pNext = &vulkan13;
@@ -123,8 +133,7 @@ Device::Device(const std::vector<PhysicalDeviceInfo>& physicalDevices, VkSurface
         deviceInfo.ppEnabledExtensionNames = &swapchainExtension;
     }
 
-    const VkPhysicalDevice physicalDevice = physicalDevices[physicalDeviceIndex_].handle;
-    checkVkResult(vkCreateDevice(physicalDevice, &deviceInfo, nullptr, &device_), "vkCreateDevice");
+    checkVkResult(vkCreateDevice(selectedDevice.handle, &deviceInfo, nullptr, &device_), "vkCreateDevice");
     vkGetDeviceQueue(device_, graphicsQueueFamilyIndex_, 0, &graphicsQueue_);
     if (surface != VK_NULL_HANDLE) {
         vkGetDeviceQueue(device_, presentQueueFamilyIndex_, 0, &presentQueue_);
@@ -157,6 +166,10 @@ VkQueue Device::graphicsQueue() const noexcept {
 
 VkQueue Device::presentQueue() const noexcept {
     return presentQueue_;
+}
+
+float Device::maxSamplerAnisotropy() const noexcept {
+    return maxSamplerAnisotropy_;
 }
 
 } // namespace dd_vulkan
