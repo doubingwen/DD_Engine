@@ -1,18 +1,39 @@
 # DD_Engine
 
-一个用 C++20 和 Vulkan 构建的渲染引擎。Sandbox 是引擎功能的运行入口，每完成一项功能，就能在这里独立验证它。
+DD_Engine 是一个用 C++20 和 Vulkan 1.3 编写的实时渲染引擎。Windows 上的 `dd_sandbox` 用来浏览场景和验证渲染效果。当前的 Bistro 场景用延迟 PBR 绘制建筑和街道，用前向 Alpha 混合绘制窗玻璃，最后通过运动向量和历史帧做时域抗锯齿（TAA）。
 
-## 源码阅读入口
+## 一帧是怎样画出来的
 
-- 加载模型时，从 Sandbox 的 `populateScene` 开始读。`loadModel` 得到 CPU 端的 `ModelData`，`Model` 持有绘制用的网格缓冲和材质，`SceneObject` 保存模型引用及其世界变换。[场景加载](apps/sandbox/src/main.cpp) · [模型资源](engine/renderer/src/model.cpp)
-- 绘制一帧时，从 `SceneRenderer::recordCommands` 开始读。ShadowPass 和 GeometryPass 都调用 `drawSceneModels` 绘制模型部件，LightingPass 读取阴影和 GBuffer 完成光照。[帧调度](engine/renderer/src/scene_renderer.cpp) · [共用绘制函数](engine/renderer/src/draw_scene_models.cpp)
-- 早期前向渲染的 Pass 和着色器保存在 [前向渲染参考目录](reference/forward)，用于对照延迟渲染的实现。
+从 [SceneRenderer::recordCommands](engine/renderer/src/scene_renderer.cpp) 可以看到完整的命令录制顺序。引擎使用 Vulkan 动态渲染、Synchronization 2 和两套帧资源。
 
-## 构建与运行
+| 顺序 | 渲染阶段 | 主要输入与输出 |
+| --- | --- | --- |
+| 1 | [ShadowPass](engine/renderer/src/shadow_pass.cpp) | 从方向光视角绘制四级 CSM，每级写入深度图数组的一层，分辨率为 2048 × 2048。阴影覆盖相机前方 24 个场景单位，采样时使用 PCF 和级联边缘混合。 |
+| 2 | [GeometryPass](engine/renderer/src/geometry_pass.cpp) | 绘制不透明和 Alpha 裁剪部件，写入五个 GBuffer 颜色附件及相机深度。树叶等裁剪材质在几何和阴影阶段使用相同的透明度阈值。 |
+| 3 | [LightingPass](engine/renderer/src/lighting_pass.cpp) | 绘制全屏三角形，从深度重建世界坐标，结合 GBuffer 和 CSM 计算方向光的 GGX 直接光照，再叠加受 AO 调节的常量环境光与材质自发光。 |
+| 4 | [TransparentPass](engine/renderer/src/transparent_pass.cpp) | 将 glTF 的 `BLEND` 部件按中心的视空间深度从远到近排序。玻璃复用方向光和 CSM，用只读场景深度做遮挡测试，将颜色混合到已有光照结果上。 |
+| 5 | [TAAPass](engine/renderer/src/taa_pass.cpp) | 输入本帧 HDR 颜色、运动向量和上一帧历史图。通过重投影、深度检查与邻域颜色限制完成混合，同时写出显示颜色和下一帧历史图。关闭 TAA 时，光照和透明阶段直接写入交换链图像。 |
 
-渲染器使用 GLM 进行向量和矩阵计算。CMake 会优先使用已安装的 GLM 1.0.3 或兼容版本，否则在首次配置时下载固定版本。
+用 RenderDoc 检查透明混合时，可以在延迟光照的全屏 Draw 和 TAA 的全屏 Draw 之间找玻璃的 `vkCmdDrawIndexed`。选中该事件，颜色附件中已经有不透明场景，管线的颜色混合已开启。
 
-Windows 的 `vs2026` 预设使用 Visual Studio 2026 的 C++ 工具链、带 `glslc` 的 Vulkan SDK 1.3 或更新版本，以及 CMake 4.2 或更新版本。如果 `PATH` 里的 CMake 版本更旧，可以在仓库根目录用 PowerShell 调用 Visual Studio 自带的 CMake。
+### GBuffer 附件
+
+| 附件 | 存储内容 |
+| --- | --- |
+| Color 0 | RGB 基础色，A 金属度 |
+| Color 1 | RG 为应用法线贴图后的世界空间法线，BA 为几何法线，两者都使用八面体编码 |
+| Color 2 | R 粗糙度，G 环境遮蔽（AO） |
+| Color 3 | RGB 自发光 |
+| Color 4 | RG 为从上一帧到本帧的屏幕 UV 位移，B、A 分别为上一帧和本帧的视空间深度 |
+| Depth | 相机深度，供延迟光照重建世界坐标，供透明绘制进行深度测试 |
+
+运动向量由同一顶点在本帧与上一帧的裁剪空间位置计算，包含相机和物体的变换。可以对照几何着色器的输出与 TAA 中的历史采样阅读。[顶点变换](shaders/geometry.vert) · [GBuffer 写入](shaders/geometry.frag) · [TAA 混合](shaders/taa.frag)
+
+## 在 Windows 上构建和运行
+
+使用 Visual Studio 2026 的 x64 C++ 工具链、CMake 4.2 或更新版本，以及包含 `glslc` 的 Vulkan SDK。显卡和驱动需支持 Vulkan 1.3 的动态渲染和 Synchronization 2。Debug 构建启用 `VK_LAYER_KHRONOS_validation`。CMake 优先使用已安装的 GLM 1.0.3 或兼容版本，首次配置时也可以自动下载固定版本。
+
+在仓库根目录打开 PowerShell。下面的命令使用 Visual Studio 自带的 CMake，并运行仓库附带的 Viking Room，适合首次验证安装。[Viking Room 资源说明](assets/models/viking_room/CREDITS.md)
 
 ```powershell
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -21,39 +42,28 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 
 & $vsCmake --preset vs2026
 & $vsCmake --build --preset debug
+.\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe .\assets\models\viking_room\viking_room.obj
+```
+
+默认窗口绘制区域为 **2560 × 1440**，渲染分辨率随窗口尺寸变化。**W/S** 沿视线前进或后退，**A/D** 左右平移，**按住鼠标右键拖动**转动视角，**T** 切换默认开启的 TAA。窗口标题显示帧率和 TAA 状态。
+
+### 运行 Bistro 室内外场景
+
+Bistro 的模型和纹理由使用者在本地生成。下载 `Bistro_v5_2.zip`，准备 Blender 4.4 以及安装了 Pillow 和 NumPy 的 Python，然后在仓库根目录执行下面的命令，将示例路径换成本机路径。[NVIDIA ORCA 场景下载](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) · [资源转换脚本](tools/prepare_bistro.py)
+
+```powershell
+python tools/prepare_bistro.py "D:/downloads/Bistro_v5_2.zip" --blender "D:/Blender/blender.exe"
+& $vsCmake --build --preset debug
 .\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe
 ```
 
-Windows Sandbox 按 `assets/startup-scenes.txt` 从上往下选择首个已安装的资源。默认优先加载室内外连通的 Bistro。也可以在 VS 调试参数中填入模型路径，或运行 `dd_sandbox.exe "D:/models/scene.gltf"`。显式路径相对于进程工作目录。按住鼠标右键拖动可左右转头、上下看，松开右键停止转向。W/S 沿当前视线前进、后退，A/D 相对当前视角左右平移，可以组合按键斜向移动。窗口失焦时结束拖动并清除按键状态。启动时输出设备、模型顶点数、三角形数、部件数和材质数。构建会把模型资源复制到可执行文件旁边的 `assets/models/`，可以直接从 Visual Studio 启动。窗口缩放时更新交换链和深度附件，最小化时等待窗口消息。Debug 构建使用 `VK_LAYER_KHRONOS_validation`。
+转换器将室外几何缩放到室内场景的 0.625 倍，清理重叠门面和闭合门扇，保留室内相机，使两个区域连通。它将 DDS 纹理转成 PNG，并为两种窗玻璃配置 Alpha 混合。默认纹理最长边为 1024 像素，可通过 `--max-texture-size` 调整。生成目录为 `assets/models/bistro/combined/`，包含场景文件、原始许可证和转换说明。
 
-cgltf 读取各部件的位置、UV、法线、切线、索引和材质引用。材质 set 0 的 binding 0、1、2 分别是基础色、法线和 ORM（遮蔽、粗糙度、金属度）纹理，binding 3 提供基础色、粗糙度、金属度、自发光系数和 alpha 裁剪阈值，binding 4 提供自发光纹理。GBuffer 和阴影绘制共用材质的裁剪规则。stb_image 解码 PNG 或 JPEG 后，程序通过暂存缓冲上传像素。每帧依次执行 ShadowPass、GeometryPass 和 LightingPass。LightingPass 绘制一个全屏三角形，从相机深度重建世界位置，读取四张 GBuffer 颜色附件和级联阴影，计算方向光与自发光并写入交换链。头盔资源来源见 [Flight Helmet](assets/models/flight_helmet/CREDITS.md)。
+构建会将 Bistro 资源复制到可执行文件旁。无参数启动时，Sandbox 按配置优先加载合并场景，其次尝试室内场景。也可在 Visual Studio 的调试参数中传入其他模型路径。[启动场景列表](assets/startup-scenes.txt)
 
-方向光使用四级级联阴影贴图（CSM）。当前阴影距离为 24 个场景单位，各级使用一张 2048×2048 深度图。模型片段着色器从 set 2 读取当前帧的深度图数组和级联参数，按相机观察深度选择级联，进行带双线性插值的 PCF，并在级联边界平滑混合。
+## 模型、材质与代码入口
 
-加载入口 `loadModel(path)` 支持静态 glTF/GLB 三角网格及带单张漫反射贴图的 OBJ。glTF 贴图支持外部文件和 GLB 内嵌 buffer view。使用 UV0 和合并 ORM 的材质可直接加载，缺省纹理使用默认值。无相机的模型按包围范围自动取景。
-
-### 准备 Bistro 室内外场景
-
-Bistro 资源保存在本地，由 Git 忽略。从 [NVIDIA ORCA](https://developer.nvidia.com/orca/amazon-lumberyard-bistro) 获取 `Bistro_v5_2.zip`，安装 Blender 4.4 和带 Pillow、NumPy 的 Python，运行转换后重新构建 Sandbox。
-
-```powershell
-python tools/prepare_bistro.py path/to/Bistro_v5_2.zip --blender path/to/blender.exe
-& $vsCmake --build --preset debug
-```
-
-转换以室内为世界尺度。按对应门框测量，将室外整体缩放到 0.625 倍，清理重复门面和闭合门扇，输出一个连续的场景 `assets/models/bistro/combined/Bistro.gltf`。转换保留室内相机位置和朝向，将静态网格按材质合并并将 DDS 贴图转为 PNG。默认贴图最长边为 1024 像素，可用 `--max-texture-size` 调整。输出目录附有原始 CC BY 4.0 许可证和转换说明。Bistro 使用资源自带的室内视角，并在延迟光照中使用常量环境补光。
-
-## 目录与职责
-
-| 目录 | 职责 |
-| --- | --- |
-| `apps/sandbox/` | 组装引擎模块，运行开发中需要验证的功能。 |
-| `assets/models/` | 每个模型一个目录，几何、材质和贴图保留相对路径。 |
-| `engine/platform/` | 创建 Win32 窗口并处理窗口消息。 |
-| `engine/vulkan/` | 封装 Vulkan 实例、设备、交换链和图形管线。 |
-| `engine/renderer/` | 组织每帧的图像获取、命令录制、提交和显示。 |
-| `shaders/` | 存放 GLSL 源码。构建时用 `glslc` 编译成 SPIR-V 并嵌入渲染模块。 |
-
-CMake 中的渲染依赖方向为 `dd_sandbox` → `dd::renderer` → `dd::vulkan` → `Vulkan::Vulkan`。Vulkan 后端和渲染模块的 C++ 命名空间分别是 `dd_vulkan` 和 `dd_renderer`。引擎模块各自提供 CMake target，跨模块依赖通过 `target_link_libraries` 声明。声明放在 `.h`，实现放在 `.cpp`。调用方可用的头文件放在 `include/dd/<模块名>/`，模块的实现和内部头文件放在 `src/`。
-
-Sandbox 负责组装窗口和渲染所需的模块。Vulkan 模块独立于 Sandbox 和窗口库，平台接入时由调用方提供实例所需的扩展及创建 Surface 所需的窗口信息。
+- **场景和相机**　从 `populateScene` 开始。加载器生成 CPU 端的 `ModelData`，`Model` 持有 GPU 网格和材质，`SceneObject` 保存模型引用和世界变换。场景持有活动相机和方向光。可用模型自带的相机位姿，也可按模型范围自动取景。[Sandbox 入口](apps/sandbox/src/main.cpp) · [Scene](engine/renderer/include/dd/renderer/scene.h)
+- **模型与网格上传**　支持静态 glTF/GLB 三角网格，以及使用单张漫反射贴图的 OBJ。顶点和索引在加载时通过暂存缓冲复制到设备本地缓冲，绘制时按部件绑定对应材质。[glTF 加载](engine/renderer/src/gltf_model_data.cpp) · [MeshBuffers](engine/vulkan/src/mesh_buffers.cpp)
+- **材质与纹理**　材质描述集 `set 0` 的 binding 0、1、2 分别绑定基础色、法线和 ORM 纹理，binding 3 绑定材质参数，binding 4 绑定自发光纹理。支持 UV0、外部贴图和 GLB 内嵌图像。纹理上传时生成 mipmap，采样器根据设备能力启用最高 16× 各向异性过滤。[ModelTexture](engine/renderer/src/model_texture.cpp)
+- **模块划分**　`engine/platform/` 管理 Win32 窗口与输入，`engine/vulkan/` 管理设备、交换链和 GPU 资源，`engine/renderer/` 组织场景与各个 Pass。GLSL 源码在 `shaders/`，构建时编译为 SPIR-V。早期前向渲染代码保存在 [reference/forward](reference/forward)，可与当前延迟路径对照阅读。
