@@ -1,6 +1,6 @@
 #include "transparent_pass.h"
 
-#include "camera_gpu_resources.h"
+#include "camera/camera_gpu_resources.h"
 #include "directional_light_constants.h"
 #include "shadow_pass.h"
 

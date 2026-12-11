@@ -71,10 +71,15 @@ ModelData loadObj(const std::filesystem::path& path) {
 
 void ModelData::updateBounds() {
     if (vertices.empty()) throw std::runtime_error("Model has no vertices");
-    for (int axis = 0; axis < 3; ++axis) {
-        const auto [lo, hi] = std::minmax_element(vertices.begin(), vertices.end(),
-            [axis](const auto& a, const auto& b) { return a.position[axis] < b.position[axis]; });
-        center[axis] = (lo->position[axis] + hi->position[axis]) * 0.5f;
+    boundsMin = boundsMax = std::to_array(vertices.front().position);
+    for (const auto& vertex : vertices) {
+        for (std::size_t axis = 0; axis < boundsMin.size(); ++axis) {
+            boundsMin[axis] = std::min(boundsMin[axis], vertex.position[axis]);
+            boundsMax[axis] = std::max(boundsMax[axis], vertex.position[axis]);
+        }
+    }
+    for (std::size_t axis = 0; axis < center.size(); ++axis) {
+        center[axis] = (boundsMin[axis] + boundsMax[axis]) * 0.5f;
     }
     radius = 0;
     for (const auto& v : vertices) {

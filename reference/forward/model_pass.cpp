@@ -1,7 +1,7 @@
 #include "model_pass.h"
-#include "../../engine/renderer/src/camera_gpu_resources.h"
-#include "../../engine/renderer/src/draw_scene_models.h"
-#include "../../engine/renderer/src/shadow_pass.h"
+#include "../../engine/renderer/src/camera/camera_gpu_resources.h"
+#include "../../engine/renderer/src/passes/draw_scene_models.h"
+#include "../../engine/renderer/src/passes/shadow_pass.h"
 
 #include <array>
 #include <cstddef>

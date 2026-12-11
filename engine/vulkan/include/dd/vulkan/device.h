@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace dd_vulkan {
@@ -25,6 +26,9 @@ public:
     [[nodiscard]] VkQueue graphicsQueue() const noexcept;
     [[nodiscard]] VkQueue presentQueue() const noexcept;
     [[nodiscard]] float maxSamplerAnisotropy() const noexcept;
+
+    /// 录制一次性上传命令，提交到图形队列，等本次提交完成后返回。
+    void submitUploadAndWait(const std::function<void(VkCommandBuffer)>& recordCommands) const;
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;

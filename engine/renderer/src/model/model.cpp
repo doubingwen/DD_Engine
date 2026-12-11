@@ -1,7 +1,6 @@
 #include "dd/renderer/model.h"
 #include "dd/renderer/model_data.h"
 
-#include <algorithm>
 #include <glm/common.hpp>
 #include <limits>
 #include <span>
@@ -20,17 +19,10 @@ std::uint32_t drawIndexCount(std::size_t count) {
 } // namespace
 
 Model::Model(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, const ModelData& data)
-    : materials_(data.materials), primitives_(data.primitives), vertexCount_(data.vertices.size()),
+    : materials_(data.materials), primitives_(data.primitives),
+      boundsMin_(data.boundsMin), boundsMax_(data.boundsMax), vertexCount_(data.vertices.size()),
       indexCount_(drawIndexCount(data.indices.size())),
       meshBuffers_(device, physicalDevice, std::as_bytes(std::span{data.vertices}), std::as_bytes(std::span{data.indices})) {
-    for (std::size_t axis = 0; axis < boundsMin_.size(); ++axis) {
-        const auto [lo, hi] = std::minmax_element(data.vertices.begin(), data.vertices.end(),
-            [axis](const ModelVertex& a, const ModelVertex& b) { return a.position[axis] < b.position[axis]; });
-        if (lo != data.vertices.end()) {
-            boundsMin_[axis] = lo->position[axis];
-            boundsMax_[axis] = hi->position[axis];
-        }
-    }
     for (auto& part : primitives_) {
         if (part.materialIndex >= materials_.size() || part.firstIndex > indexCount_ ||
             part.indexCount > indexCount_ - part.firstIndex)
@@ -47,12 +39,7 @@ Model::Model(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, c
             part.center = (lo + hi) * 0.5f;
         }
     }
-    // 软管和木架等部件可以引用同一套图像，只上传一次。
-    for (auto it = materials_.begin(); it != materials_.end(); ++it) {
-        const auto existing = std::find(materials_.begin(), it, *it);
-        if (existing == it) textures_.push_back(std::make_shared<ModelTexture>(device, physicalDevice, *it));
-        else textures_.push_back(textures_.at(existing - materials_.begin()));
-    }
+    textures_ = ModelTexture::createForModel(device, physicalDevice, materials_);
 }
 
 VkBuffer Model::vertexBuffer() const noexcept { return meshBuffers_.vertexBuffer(); }

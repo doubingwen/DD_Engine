@@ -1,11 +1,13 @@
 #include "dd/renderer/scene_renderer.h"
 
-#include "camera_gpu_resources.h"
-#include "geometry_pass.h"
-#include "lighting_pass.h"
-#include "shadow_pass.h"
-#include "taa_pass.h"
-#include "transparent_pass.h"
+#include "camera/camera_gpu_resources.h"
+#include "gi/surfel_generation_pass.h"
+#include "gi/surfel_grid_build_pass.h"
+#include "passes/geometry_pass.h"
+#include "passes/lighting_pass.h"
+#include "passes/shadow_pass.h"
+#include "passes/taa_pass.h"
+#include "passes/transparent_pass.h"
 #include "dd/vulkan/check_result.h"
 
 #include <cstdint>
@@ -149,6 +151,19 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
         currentMVP_[i] = view.viewProjection * objects[i].modelMatrix;
     const ShadowMap shadow = shadowPass_->record(commands, frameIndex, extent);
     const GBuffer& gbuffer = geometryPass_->record(commands, frameIndex, extent, cameraBindings, previousMVP_);
+    if (const SurfelPool* pool = scene_.surfelPool()) {
+        if (!surfelGridBuildPass_) {
+            surfelGridBuildPass_ = std::make_unique<SurfelGridBuildPass>(
+                device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
+        }
+        if (!surfelGenerationPass_) {
+            surfelGenerationPass_ = std::make_unique<SurfelGenerationPass>(
+                device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
+        }
+        // 先用已有圆盘重建网格；本帧新生成的圆盘在下帧登记。
+        surfelGridBuildPass_->record(commands, frameIndex, cameraBindings.set, *pool);
+        surfelGenerationPass_->record(commands, frameIndex, gbuffer, cameraBindings.set, *pool);
+    }
 
     transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);
     const VkImageView litColor = taaEnabled_ ? taaPass_->prepareLightingTarget(commands, frameIndex, extent) : image.view;

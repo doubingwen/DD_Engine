@@ -1,6 +1,7 @@
 add_library(dd_vulkan STATIC
     include/dd/vulkan/check_result.h
     include/dd/vulkan/device.h
+    include/dd/vulkan/device_local_buffer.h
     include/dd/vulkan/mesh_buffers.h
     include/dd/vulkan/graphics_pipeline.h
     include/dd/vulkan/image.h
@@ -9,9 +10,9 @@ add_library(dd_vulkan STATIC
     include/dd/vulkan/physical_device.h
     include/dd/vulkan/swapchain.h
     include/dd/vulkan/upload_buffer.h
-    include/dd/vulkan/vertex_buffer.h
     src/check_result.cpp
     src/device.cpp
+    src/device_local_buffer.cpp
     src/mesh_buffers.cpp
     src/graphics_pipeline.cpp
     src/image.cpp
@@ -20,7 +21,6 @@ add_library(dd_vulkan STATIC
     src/physical_device.cpp
     src/swapchain.cpp
     src/upload_buffer.cpp
-    src/vertex_buffer.cpp
     src/vulkan_query.h
 )
 add_library(dd::vulkan ALIAS dd_vulkan)

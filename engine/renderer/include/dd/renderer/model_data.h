@@ -25,6 +25,9 @@ struct ModelData {
     std::array<float, 3> center{};
     float radius{};
     std::optional<CameraPose> camera;
+    std::array<float, 3> boundsMin{};
+    std::array<float, 3> boundsMax{};
+    /// 顶点位置确定后，统一计算模型空间的包围盒、中心和包围球半径。
     void updateBounds();
 };
 

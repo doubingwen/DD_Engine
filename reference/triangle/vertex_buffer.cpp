@@ -1,4 +1,4 @@
-#include "dd/vulkan/vertex_buffer.h"
+#include "vertex_buffer.h"
 
 namespace dd_vulkan {
 

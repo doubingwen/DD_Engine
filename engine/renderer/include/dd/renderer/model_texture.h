@@ -7,6 +7,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace dd_renderer {
@@ -40,25 +41,28 @@ struct Material {
     bool operator==(const Material&) const = default;
 };
 
-/// 将 PNG 像素上传到 GPU 图像，创建采样器，并提供材质的描述符集布局和描述符集。
+/// 持有单份材质的纹理、参数和描述集，同一模型的材质共享采样器、布局和默认图。
 class ModelTexture {
 public:
     ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, const Material& material);
+    static std::vector<std::shared_ptr<ModelTexture>> createForModel(
+        const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, std::span<const Material> materials);
     ~ModelTexture();
     ModelTexture(const ModelTexture&) = delete;
     ModelTexture& operator=(const ModelTexture&) = delete;
 
-    VkDescriptorSetLayout layout() const noexcept { return layout_; }
+    VkDescriptorSetLayout layout() const noexcept;
     VkDescriptorSet set() const noexcept { return set_; }
 
 private:
-    void release() noexcept;
-    VkDevice device_;
+    struct SharedResources;
+    struct TextureUploadBatch;
+    ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, const Material& material,
+                 std::shared_ptr<SharedResources> shared);
+    void initializeDescriptors(TextureUploadBatch& uploads, const Material& material);
+    std::shared_ptr<SharedResources> shared_;
     dd_vulkan::UploadBuffer materialUniforms_;
-    std::array<std::unique_ptr<dd_vulkan::Image>, 4> images_;
-    VkSampler sampler_{};
-    VkDescriptorSetLayout layout_{};
-    VkDescriptorPool pool_{};
+    std::array<std::shared_ptr<dd_vulkan::Image>, 4> images_;
     VkDescriptorSet set_{};
 };
 

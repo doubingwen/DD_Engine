@@ -1,0 +1,46 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "camera.glsl"
+#include "gbuffer_read.glsl"
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+#include "surfel.glsl"
+
+struct SurfelRecycleInfo {
+    uint life;
+    uint frame;
+    uint status;
+    uint lastSeenFrame;
+};
+
+layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
+layout(set = 0, binding = 1, std430) writeonly buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Active { uint alive[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Free { uint dead[]; };
+layout(set = 0, binding = 4, std430) writeonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 5) uniform texture2D cameraDepth;
+layout(set = 0, binding = 6) uniform texture2D worldNormals;
+
+const float surfelRadius = 0.1;
+
+void main() {
+    // 当前阶段只生成首个圆盘，后续帧继续使用池中已有的圆盘。
+    if (aliveCount != 0u) return;
+
+    ivec2 extent = textureSize(cameraDepth, 0);
+    ivec2 pixel = extent / 2;
+    float depth = texelFetch(cameraDepth, pixel, 0).r;
+    if (depth >= 1.0) return;
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(extent);
+    vec3 position = reconstructWorldPosition(uv, depth);
+    vec3 geometricNormal = decodeNormal(texelFetch(worldNormals, pixel, 0).ba);
+    uint id = dead[dead.length() - 1];
+    surfels[id] = Surfel(position, surfelRadius, geometricNormal, 0.0);
+    recycleInfo[id] = SurfelRecycleInfo(1u, 0u, 0u, 0u);
+    alive[0] = id;
+    aliveCount = 1u;
+}

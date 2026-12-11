@@ -1,7 +1,7 @@
 #pragma once
 
 #include "dd/vulkan/device.h"
-#include <vulkan/vulkan.h>
+#include "dd/vulkan/device_local_buffer.h"
 
 #include <cstddef>
 #include <span>
@@ -17,26 +17,12 @@ public:
     MeshBuffers(const MeshBuffers&) = delete;
     MeshBuffers& operator=(const MeshBuffers&) = delete;
 
-    [[nodiscard]] VkBuffer vertexBuffer() const noexcept { return vertices_.handle; }
-    [[nodiscard]] VkBuffer indexBuffer() const noexcept { return indices_.handle; }
+    [[nodiscard]] VkBuffer vertexBuffer() const noexcept { return vertices_.handle(); }
+    [[nodiscard]] VkBuffer indexBuffer() const noexcept { return indices_.handle(); }
 
 private:
-    /// 一块 GPU 缓冲及其绑定的设备本地内存。
-    struct DeviceBuffer {
-        DeviceBuffer() = default;
-        ~DeviceBuffer();
-        DeviceBuffer(const DeviceBuffer&) = delete;
-        DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-
-        void allocate(VkDevice deviceHandle, VkPhysicalDevice physicalDevice, VkDeviceSize size, VkBufferUsageFlags usage);
-
-        VkDevice device = VK_NULL_HANDLE;
-        VkBuffer handle = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-    };
-
-    DeviceBuffer vertices_;
-    DeviceBuffer indices_;
+    DeviceLocalBuffer vertices_;
+    DeviceLocalBuffer indices_;
 };
 
 } // namespace dd_vulkan

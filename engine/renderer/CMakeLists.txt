@@ -11,6 +11,10 @@ if(NOT glm_FOUND)
 endif()
 
 set(model_shaders
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_count.comp"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_allocate.comp"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_fill.comp"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_generate.comp"
     "${PROJECT_SOURCE_DIR}/shaders/lighting.vert"
     "${PROJECT_SOURCE_DIR}/shaders/lighting.frag"
     "${PROJECT_SOURCE_DIR}/shaders/taa.frag"
@@ -22,65 +26,109 @@ set(model_shaders
     "${PROJECT_SOURCE_DIR}/shaders/geometry.frag"
 )
 set(model_shader_includes
+    "${PROJECT_SOURCE_DIR}/shaders/gbuffer_read.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/model_vertex.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/surface_lighting.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/camera.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/mapped_normal.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/material_alpha.glsl"
 )
+set(surfel_grid_includes
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_buffers.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_visit.glsl"
+)
 
 foreach(shader IN LISTS model_shaders)
     get_filename_component(shader_name "${shader}" NAME)
     set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
     set(shader_header "${shader_dir}/${shader_name}.inc")
+    set(spirv_options)
+    set(extra_includes)
+    if(shader_name MATCHES "^surfel_")
+        list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel.glsl")
+    endif()
+    if(shader_name MATCHES "^surfel_grid_")
+        list(APPEND extra_includes ${surfel_grid_includes})
+    endif()
+    if(shader_name MATCHES "[.]comp$")
+        # 使用固定 LocalSize，无需额外启用 maintenance4 的 LocalSizeId。
+        set(spirv_options --target-spv=spv1.5)
+    endif()
     add_custom_command(
         OUTPUT "${shader_header}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
-        COMMAND Vulkan::glslc --target-env=vulkan1.3 -mfmt=num -o "${shader_header}" "${shader}"
-        DEPENDS Vulkan::glslc "${shader}" ${model_shader_includes}
+        COMMAND Vulkan::glslc --target-env=vulkan1.3 ${spirv_options} -mfmt=num -o "${shader_header}" "${shader}"
+        DEPENDS Vulkan::glslc "${shader}" ${model_shader_includes} ${extra_includes}
         COMMENT "Compiling ${shader_name}"
         VERBATIM
     )
     list(APPEND model_shader_headers "${shader_header}")
 endforeach()
 
-add_library(dd_renderer STATIC
-    include/dd/renderer/directional_light.h
-    include/dd/renderer/scene_renderer.h
+set(renderer_sources
+    src/model/model.cpp
+    src/model/model_data.cpp
+    src/model/gltf_model_data.cpp
+    src/model/model_texture.cpp
+    src/camera/model_camera.cpp
+    src/camera/camera_gpu_resources.h
+    src/camera/camera_gpu_resources.cpp
+    src/passes/draw_scene_models.h
+    src/passes/draw_scene_models.cpp
+    src/passes/directional_light_constants.h
+    src/passes/shadow_pass.h
+    src/passes/shadow_pass.cpp
+    src/passes/geometry_pass.h
+    src/passes/geometry_pass.cpp
+    src/passes/lighting_pass.h
+    src/passes/lighting_pass.cpp
+    src/passes/transparent_pass.h
+    src/passes/transparent_pass.cpp
+    src/passes/taa_pass.h
+    src/passes/taa_pass.cpp
+    src/gi/surfel_pool.cpp
+    src/gi/surfel_generation_pass.h
+    src/gi/surfel_generation_pass.cpp
+    src/gi/surfel_grid_build_pass.h
+    src/gi/surfel_grid_build_pass.cpp
+)
+source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/src" FILES ${renderer_sources})
+
+set(model_public_headers
     include/dd/renderer/model.h
     include/dd/renderer/model_data.h
     include/dd/renderer/model_texture.h
-    include/dd/renderer/model_camera.h
+)
+set(camera_public_headers include/dd/renderer/model_camera.h)
+set(gi_public_headers include/dd/renderer/gi/surfel_pool.h)
+set(scene_files
     include/dd/renderer/scene.h
+    include/dd/renderer/scene_renderer.h
+    include/dd/renderer/directional_light.h
     src/scene.cpp
-    src/directional_light.cpp
-    src/model_camera.cpp
-    src/model.cpp
-    src/model_data.cpp
-    src/gltf_model_data.cpp
-    src/camera_gpu_resources.cpp
-    src/camera_gpu_resources.h
-    src/model_texture.cpp
     src/scene_renderer.cpp
-    src/draw_scene_models.h
-    src/draw_scene_models.cpp
-    src/geometry_pass.h
-    src/geometry_pass.cpp
-    src/transparent_pass.h
-    src/transparent_pass.cpp
-    src/directional_light_constants.h
-    src/lighting_pass.h
-    src/lighting_pass.cpp
-    src/taa_pass.h
-    src/taa_pass.cpp
-    src/shadow_pass.h
-    src/shadow_pass.cpp
+    src/directional_light.cpp
+)
+source_group("model" FILES ${model_public_headers})
+source_group("camera" FILES ${camera_public_headers})
+source_group("gi" FILES ${gi_public_headers})
+source_group("" FILES ${scene_files})
+
+add_library(dd_renderer STATIC
+    ${model_public_headers}
+    ${camera_public_headers}
+    ${gi_public_headers}
+    ${scene_files}
+    ${renderer_sources}
     ${model_shaders}
     ${model_shader_includes}
+    ${surfel_grid_includes}
+    "${PROJECT_SOURCE_DIR}/shaders/surfel.glsl"
     ${model_shader_headers}
 )
 add_library(dd::renderer ALIAS dd_renderer)
 
-target_include_directories(dd_renderer PUBLIC include PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
+target_include_directories(dd_renderer PUBLIC include PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
 target_include_directories(dd_renderer SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb" "${PROJECT_SOURCE_DIR}/third_party/tinyobjloader" "${PROJECT_SOURCE_DIR}/third_party/cgltf")
 target_link_libraries(dd_renderer PUBLIC dd::vulkan glm::glm-header-only)

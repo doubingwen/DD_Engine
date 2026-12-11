@@ -1,0 +1,13 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "surfel_grid_buffers.glsl"
+
+layout(local_size_x = 64) in;
+void main() {
+    uint cell = gl_GlobalInvocationID.x;
+    if (cell >= cells.length()) return;
+    uint count = cells[cell].count;
+    if (count == 0u) return;
+    cells[cell].offset = atomicAdd(referenceCount, count);
+    cells[cell].count = 0u; // 填表阶段用作该格的写入游标，完成后即为最终数量。
+}

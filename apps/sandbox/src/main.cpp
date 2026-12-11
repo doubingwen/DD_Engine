@@ -56,6 +56,7 @@ void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, V
     const auto data = dd_renderer::loadModel(path);
     const auto model = std::make_shared<dd_renderer::Model>(device, physicalDevice, data);
     scene.addObject(model, dd_renderer::Matrix4{1.0f});
+    scene.createSurfelPool(device, physicalDevice);
     if (data.camera) {
         scene.activeCamera().setPose(data.camera->position, data.camera->position + data.camera->forward);
     } else {

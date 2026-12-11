@@ -1,4 +1,5 @@
 #include "dd/vulkan/device.h"
+#include "dd/vulkan/check_result.h"
 
 #include "vulkan_query.h"
 
@@ -66,10 +67,11 @@ QueueSelection selectQueues(const std::vector<PhysicalDeviceInfo>& physicalDevic
             checkVkResult(vkGetPhysicalDeviceSurfaceSupportKHR(
                 physicalDevice.handle, familyIndex, surface, &supportsPresent),
                 "vkGetPhysicalDeviceSurfaceSupportKHR");
-            if (supportsGraphics && supportsPresent) {
+            const bool supportsRenderingQueue = supportsGraphics && (family.queueFlags & VK_QUEUE_COMPUTE_BIT);
+            if (supportsRenderingQueue && supportsPresent) {
                 return {deviceIndex, familyIndex, familyIndex};
             }
-            if (supportsGraphics && !graphicsFamily) {
+            if (supportsRenderingQueue && !graphicsFamily) {
                 graphicsFamily = familyIndex;
             }
             if (supportsPresent && !presentFamily) {
@@ -82,7 +84,7 @@ QueueSelection selectQueues(const std::vector<PhysicalDeviceInfo>& physicalDevic
     }
 
     if (surface != VK_NULL_HANDLE) {
-        throw std::runtime_error("No Vulkan 1.3 device supports window rendering and presentation");
+        throw std::runtime_error("No Vulkan 1.3 device supports a graphics/compute queue and window presentation");
     }
     throw std::runtime_error("No Vulkan 1.3 physical device with a graphics queue family was found");
 }
@@ -170,6 +172,45 @@ VkQueue Device::presentQueue() const noexcept {
 
 float Device::maxSamplerAnisotropy() const noexcept {
     return maxSamplerAnisotropy_;
+}
+
+void Device::submitUploadAndWait(const std::function<void(VkCommandBuffer)>& recordCommands) const {
+    const VkCommandPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, .queueFamilyIndex = graphicsQueueFamilyIndex_};
+    VkCommandPool pool;
+    checkVkResult(vkCreateCommandPool(device_, &poolInfo, nullptr, &pool), "vkCreateCommandPool(upload)");
+    VkFence finished = VK_NULL_HANDLE;
+    try {
+        const VkCommandBufferAllocateInfo allocate{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        VkCommandBuffer commands;
+        checkVkResult(vkAllocateCommandBuffers(device_, &allocate, &commands), "vkAllocateCommandBuffers(upload)");
+        const VkCommandBufferBeginInfo begin{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        checkVkResult(vkBeginCommandBuffer(commands, &begin), "vkBeginCommandBuffer(upload)");
+
+        recordCommands(commands);
+        checkVkResult(vkEndCommandBuffer(commands), "vkEndCommandBuffer(upload)");
+
+        const VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fence;
+        checkVkResult(vkCreateFence(device_, &fenceInfo, nullptr, &fence), "vkCreateFence(upload)");
+        finished = fence;
+        const VkSubmitInfo submit{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1, .pCommandBuffers = &commands};
+        checkVkResult(vkQueueSubmit(graphicsQueue_, 1, &submit, finished), "vkQueueSubmit(upload)");
+        const VkResult result = vkWaitForFences(device_, 1, &finished, VK_TRUE, UINT64_MAX);
+        if (result != VK_SUCCESS) {
+            vkQueueWaitIdle(graphicsQueue_);
+            checkVkResult(result, "vkWaitForFences(upload)");
+        }
+    } catch (...) {
+        vkDestroyFence(device_, finished, nullptr);
+        vkDestroyCommandPool(device_, pool, nullptr);
+        throw;
+    }
+    vkDestroyFence(device_, finished, nullptr);
+    vkDestroyCommandPool(device_, pool, nullptr);
 }
 
 } // namespace dd_vulkan

@@ -1,0 +1,17 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "camera.glsl"
+#include "surfel_grid.glsl"
+#include "surfel_grid_buffers.glsl"
+
+layout(local_size_x = 64) in;
+#include "surfel_grid_visit.glsl"
+
+void visitCell(uint cell, uint id) {
+    uint localIndex = atomicAdd(cells[cell].count, 1u);
+    cellToSurfel[cells[cell].offset + localIndex] = id;
+}
+
+void main() {
+    visitActiveSurfel();
+}

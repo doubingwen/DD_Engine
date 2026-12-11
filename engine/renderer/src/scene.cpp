@@ -17,6 +17,12 @@ void Scene::setObjectTransform(std::size_t objectIndex, const Matrix4& modelMatr
 
 std::span<const SceneObject> Scene::objects() const noexcept { return objects_; }
 
+void Scene::createSurfelPool(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice) {
+    surfelPool_ = std::make_unique<SurfelPool>(device, physicalDevice);
+}
+
+const SurfelPool* Scene::surfelPool() const noexcept { return surfelPool_.get(); }
+
 ModelCamera& Scene::activeCamera() noexcept { return camera_; }
 const ModelCamera& Scene::activeCamera() const noexcept { return camera_; }
 

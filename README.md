@@ -8,11 +8,11 @@ DD_Engine 是一个用 C++20 和 Vulkan 1.3 编写的实时渲染引擎。Window
 
 | 顺序 | 渲染阶段 | 主要输入与输出 |
 | --- | --- | --- |
-| 1 | [ShadowPass](engine/renderer/src/shadow_pass.cpp) | 从方向光视角绘制四级 CSM，每级写入深度图数组的一层，分辨率为 2048 × 2048。阴影覆盖相机前方 24 个场景单位，采样时使用 PCF 和级联边缘混合。 |
-| 2 | [GeometryPass](engine/renderer/src/geometry_pass.cpp) | 绘制不透明和 Alpha 裁剪部件，写入五个 GBuffer 颜色附件及相机深度。树叶等裁剪材质在几何和阴影阶段使用相同的透明度阈值。 |
-| 3 | [LightingPass](engine/renderer/src/lighting_pass.cpp) | 绘制全屏三角形，从深度重建世界坐标，结合 GBuffer 和 CSM 计算方向光的 GGX 直接光照，再叠加受 AO 调节的常量环境光与材质自发光。 |
-| 4 | [TransparentPass](engine/renderer/src/transparent_pass.cpp) | 将 glTF 的 `BLEND` 部件按中心的视空间深度从远到近排序。玻璃复用方向光和 CSM，用只读场景深度做遮挡测试，将颜色混合到已有光照结果上。 |
-| 5 | [TAAPass](engine/renderer/src/taa_pass.cpp) | 输入本帧 HDR 颜色、运动向量和上一帧历史图。通过重投影、深度检查与邻域颜色限制完成混合，同时写出显示颜色和下一帧历史图。关闭 TAA 时，光照和透明阶段直接写入交换链图像。 |
+| 1 | [ShadowPass](engine/renderer/src/passes/shadow_pass.cpp) | 从方向光视角绘制四级 CSM，每级写入深度图数组的一层，分辨率为 2048 × 2048。阴影覆盖相机前方 24 个场景单位，采样时使用 PCF 和级联边缘混合。 |
+| 2 | [GeometryPass](engine/renderer/src/passes/geometry_pass.cpp) | 绘制不透明和 Alpha 裁剪部件，写入五个 GBuffer 颜色附件及相机深度。树叶等裁剪材质在几何和阴影阶段使用相同的透明度阈值。 |
+| 3 | [LightingPass](engine/renderer/src/passes/lighting_pass.cpp) | 绘制全屏三角形，从深度重建世界坐标，结合 GBuffer 和 CSM 计算方向光的 GGX 直接光照，再叠加受 AO 调节的常量环境光与材质自发光。 |
+| 4 | [TransparentPass](engine/renderer/src/passes/transparent_pass.cpp) | 将 glTF 的 `BLEND` 部件按中心的视空间深度从远到近排序。玻璃复用方向光和 CSM，用只读场景深度做遮挡测试，将颜色混合到已有光照结果上。 |
+| 5 | [TAAPass](engine/renderer/src/passes/taa_pass.cpp) | 输入本帧 HDR 颜色、运动向量和上一帧历史图。通过重投影、深度检查与邻域颜色限制完成混合，同时写出显示颜色和下一帧历史图。关闭 TAA 时，光照和透明阶段直接写入交换链图像。 |
 
 用 RenderDoc 检查透明混合时，可以在延迟光照的全屏 Draw 和 TAA 的全屏 Draw 之间找玻璃的 `vkCmdDrawIndexed`。选中该事件，颜色附件中已经有不透明场景，管线的颜色混合已开启。
 
@@ -64,6 +64,6 @@ python tools/prepare_bistro.py "D:/downloads/Bistro_v5_2.zip" --blender "D:/Blen
 ## 模型、材质与代码入口
 
 - **场景和相机**　从 `populateScene` 开始。加载器生成 CPU 端的 `ModelData`，`Model` 持有 GPU 网格和材质，`SceneObject` 保存模型引用和世界变换。场景持有活动相机和方向光。可用模型自带的相机位姿，也可按模型范围自动取景。[Sandbox 入口](apps/sandbox/src/main.cpp) · [Scene](engine/renderer/include/dd/renderer/scene.h)
-- **模型与网格上传**　支持静态 glTF/GLB 三角网格，以及使用单张漫反射贴图的 OBJ。顶点和索引在加载时通过暂存缓冲复制到设备本地缓冲，绘制时按部件绑定对应材质。[glTF 加载](engine/renderer/src/gltf_model_data.cpp) · [MeshBuffers](engine/vulkan/src/mesh_buffers.cpp)
-- **材质与纹理**　材质描述集 `set 0` 的 binding 0、1、2 分别绑定基础色、法线和 ORM 纹理，binding 3 绑定材质参数，binding 4 绑定自发光纹理。支持 UV0、外部贴图和 GLB 内嵌图像。纹理上传时生成 mipmap，采样器根据设备能力启用最高 16× 各向异性过滤。[ModelTexture](engine/renderer/src/model_texture.cpp)
+- **模型与网格上传**　支持静态 glTF/GLB 三角网格，以及使用单张漫反射贴图的 OBJ。顶点和索引在加载时通过暂存缓冲复制到设备本地缓冲，绘制时按部件绑定对应材质。[glTF 加载](engine/renderer/src/model/gltf_model_data.cpp) · [MeshBuffers](engine/vulkan/src/mesh_buffers.cpp)
+- **材质与纹理**　材质描述集 `set 0` 的 binding 0、1、2 分别绑定基础色、法线和 ORM 纹理，binding 3 绑定材质参数，binding 4 绑定自发光纹理。支持 UV0、外部贴图和 GLB 内嵌图像。纹理上传时生成 mipmap，采样器根据设备能力启用最高 16× 各向异性过滤。[ModelTexture](engine/renderer/src/model/model_texture.cpp)
 - **模块划分**　`engine/platform/` 管理 Win32 窗口与输入，`engine/vulkan/` 管理设备、交换链和 GPU 资源，`engine/renderer/` 组织场景与各个 Pass。GLSL 源码在 `shaders/`，构建时编译为 SPIR-V。早期前向渲染代码保存在 [reference/forward](reference/forward)，可与当前延迟路径对照阅读。

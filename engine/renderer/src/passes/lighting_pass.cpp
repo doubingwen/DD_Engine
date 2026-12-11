@@ -1,6 +1,6 @@
 #include "lighting_pass.h"
 #include "directional_light_constants.h"
-#include "camera_gpu_resources.h"
+#include "camera/camera_gpu_resources.h"
 #include "geometry_pass.h"
 #include "shadow_pass.h"
 #include "dd/renderer/scene.h"

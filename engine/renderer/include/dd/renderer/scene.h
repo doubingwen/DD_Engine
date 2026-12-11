@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dd/renderer/directional_light.h"
+#include "dd/renderer/gi/surfel_pool.h"
 #include "dd/renderer/model.h"
 #include "dd/renderer/model_camera.h"
 
@@ -16,7 +17,7 @@ struct SceneObject {
     Matrix4 modelMatrix;
 };
 
-/// 持有场景中的物体、活动相机和一盏方向光。
+/// 持有场景中的物体、活动相机、方向光和可选的 Surfel 池。
 class Scene {
 public:
     Scene() = default;
@@ -26,6 +27,9 @@ public:
     std::size_t addObject(std::shared_ptr<const Model> model, const Matrix4& modelMatrix);
     void setObjectTransform(std::size_t objectIndex, const Matrix4& modelMatrix);
     [[nodiscard]] std::span<const SceneObject> objects() const noexcept;
+    void createSurfelPool(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice);
+    /// 返回场景持有的池；尚未创建时返回 nullptr。
+    [[nodiscard]] const SurfelPool* surfelPool() const noexcept;
     [[nodiscard]] ModelCamera& activeCamera() noexcept;
     [[nodiscard]] const ModelCamera& activeCamera() const noexcept;
     [[nodiscard]] DirectionalLight& directionalLight() noexcept;
@@ -35,6 +39,7 @@ public:
 
 private:
     std::vector<SceneObject> objects_;
+    std::unique_ptr<SurfelPool> surfelPool_;
     ModelCamera camera_;
     DirectionalLight directionalLight_;
     float ambientIntensity_ = 0.0f;

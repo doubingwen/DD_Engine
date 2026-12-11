@@ -12,6 +12,8 @@ namespace dd_renderer {
 
 class CameraGpuResources;
 class GeometryPass;
+class SurfelGenerationPass;
+class SurfelGridBuildPass;
 class LightingPass;
 class TransparentPass;
 class ShadowPass;
@@ -54,6 +56,8 @@ private:
     std::unique_ptr<CameraGpuResources> cameraResources_;
     std::unique_ptr<ShadowPass> shadowPass_;
     std::unique_ptr<GeometryPass> geometryPass_;
+    std::unique_ptr<SurfelGenerationPass> surfelGenerationPass_;
+    std::unique_ptr<SurfelGridBuildPass> surfelGridBuildPass_;
     std::unique_ptr<LightingPass> lightingPass_;
     std::unique_ptr<TransparentPass> transparentPass_;
     std::unique_ptr<dd_vulkan::Swapchain> swapchain_;
