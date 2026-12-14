@@ -1,13 +1,51 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#include "surfel_grid_config.h"
 #include "surfel_grid_buffers.glsl"
 
-layout(local_size_x = 64) in;
+layout(local_size_x = surfelGridGroupSize) in;
+
+// 只有全局游标仍等于 offset 才提交。其他组抢先分配时用新游标重试。
+//referenceCount group共享 给每个group全局的offset
+//overflowCellCount  group共享 	因容量不足而分配失败的格子数量
+uint reserveReferences(uint count) {
+    uint capacity = uint(cellToSurfel.length());
+    uint offset = atomicAdd(referenceCount, 0u);
+    while (count <= capacity - offset) {
+        uint previous = atomicCompSwap(referenceCount, offset, offset + count);
+        if (previous == offset) return offset;
+        offset = previous;
+    }
+    return capacity;
+}
+
+shared uint groupCount; //局部组内offset
+shared uint groupOffset;
+
 void main() {
     uint cell = gl_GlobalInvocationID.x;
-    if (cell >= cells.length()) return;
-    uint count = cells[cell].count;
+    uint count = cell < cells.length() ? cells[cell].count : 0u;
+    bool leader = gl_LocalInvocationIndex == 0u;
+    if (leader) groupCount = 0u;
+    barrier();
+
+    // 先在组内排好每格的相对位置，通常只需一个线程向全局计数器申请空间。
+    uint localOffset = 0u;
+    if (count > 0u) localOffset = atomicAdd(groupCount, count);
+    barrier();
+    if (leader && groupCount > 0u) groupOffset = reserveReferences(groupCount);
+    barrier();
+
+    // 空格和尾组越界的线程也必须先到达上面的三个 barrier。
     if (count == 0u) return;
-    cells[cell].offset = atomicAdd(referenceCount, count);
+    uint capacity = uint(cellToSurfel.length());
+    if (groupOffset < capacity) {
+        cells[cell].offset = groupOffset + localOffset;
+    } else {
+        // 剩余空间放不下整组时，按格尝试。失败的格子保留无效起点和零计数。
+        uint offset = reserveReferences(count);
+        cells[cell].offset = offset;
+        if (offset == capacity) atomicAdd(overflowCellCount, 1u);
+    }
     cells[cell].count = 0u; // 填表阶段用作该格的写入游标，完成后即为最终数量。
 }

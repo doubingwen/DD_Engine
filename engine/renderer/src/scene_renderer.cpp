@@ -161,8 +161,8 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
                 device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
         }
         // 先用已有圆盘重建网格；本帧新生成的圆盘在下帧登记。
-        surfelGridBuildPass_->record(commands, frameIndex, cameraBindings.set, *pool);
-        surfelGenerationPass_->record(commands, frameIndex, gbuffer, cameraBindings.set, *pool);
+        const SurfelGrid grid = surfelGridBuildPass_->record(commands, frameIndex, cameraBindings.set, *pool);
+        surfelGenerationPass_->record(commands, frameIndex, gbuffer, cameraBindings.set, *pool, grid);
     }
 
     transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);

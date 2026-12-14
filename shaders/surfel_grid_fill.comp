@@ -4,14 +4,41 @@
 #include "surfel_grid.glsl"
 #include "surfel_grid_buffers.glsl"
 
-layout(local_size_x = 64) in;
+layout(local_size_x = surfelGridGroupSize) in;
 #include "surfel_grid_visit.glsl"
 
+//上一个pass我们没记录ID，重新计算用时间换显存
+//流程
+/*gl_GlobalInvocationID.x
+          │
+          ▼
+    alive[线程编号]
+          │
+          ▼
+       圆盘 ID
+          │
+          ▼
+      surfels[id]
+          │
+          ▼
+    计算相交的格子
+          │
+          ▼
+   visitCell(cell, id)
+          │
+          ▼
+cellToSurfel[offset + localIndex] = id
+*/
+
 void visitCell(uint cell, uint id) {
+    uint offset = cells[cell].offset;
+    // 未获得空间的格子保持 count == 0，后续查询不会读到旧 ID。
+    if (offset >= uint(cellToSurfel.length())) return;
     uint localIndex = atomicAdd(cells[cell].count, 1u);
-    cellToSurfel[cells[cell].offset + localIndex] = id;
+    cellToSurfel[offset + localIndex] = id;
 }
 
 void main() {
+
     visitActiveSurfel();
 }

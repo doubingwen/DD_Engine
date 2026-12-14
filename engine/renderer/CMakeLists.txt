@@ -11,6 +11,7 @@ if(NOT glm_FOUND)
 endif()
 
 set(model_shaders
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_prepare.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_count.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_allocate.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_fill.comp"
@@ -34,6 +35,7 @@ set(model_shader_includes
     "${PROJECT_SOURCE_DIR}/shaders/material_alpha.glsl"
 )
 set(surfel_grid_includes
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_buffers.glsl"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_visit.glsl"
@@ -50,6 +52,9 @@ foreach(shader IN LISTS model_shaders)
     endif()
     if(shader_name MATCHES "^surfel_grid_")
         list(APPEND extra_includes ${surfel_grid_includes})
+    elseif(shader_name STREQUAL "surfel_generate.comp")
+        list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h"
+                                   "${PROJECT_SOURCE_DIR}/shaders/surfel_grid.glsl")
     endif()
     if(shader_name MATCHES "[.]comp$")
         # 使用固定 LocalSize，无需额外启用 maintenance4 的 LocalSizeId。
@@ -129,6 +134,7 @@ add_library(dd_renderer STATIC
 )
 add_library(dd::renderer ALIAS dd_renderer)
 
-target_include_directories(dd_renderer PUBLIC include PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
+target_include_directories(dd_renderer PUBLIC include PRIVATE src
+    "${PROJECT_SOURCE_DIR}/shaders" "${CMAKE_CURRENT_BINARY_DIR}/shaders/$<CONFIG>")
 target_include_directories(dd_renderer SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/third_party/stb" "${PROJECT_SOURCE_DIR}/third_party/tinyobjloader" "${PROJECT_SOURCE_DIR}/third_party/cgltf")
 target_link_libraries(dd_renderer PUBLIC dd::vulkan glm::glm-header-only)

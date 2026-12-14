@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "surfel_grid_config.h"
+#include "surfel_grid_buffers.glsl"
+
+layout(local_size_x = surfelGridGroupSize) in;
+
+void main() {
+    uint cell = gl_GlobalInvocationID.x;
+    if (cell >= cells.length()) return;
+
+    // 全局只有一个线程重置本帧的网格计数器。活跃圆盘跨帧保留。
+    if (cell == 0u) {
+        referenceCount = 0u;
+        overflowCellCount = 0u;
+    }
+
+    // 每个线程负责一个格子。后面的 Fill 会覆盖有效的 ID 区间。
+    cells[cell].offset = 0u;
+    cells[cell].count = 0u;
+}

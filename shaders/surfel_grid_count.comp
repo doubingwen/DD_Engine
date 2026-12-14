@@ -4,7 +4,7 @@
 #include "surfel_grid.glsl"
 #include "surfel_grid_buffers.glsl"
 
-layout(local_size_x = 64) in;
+layout(local_size_x = surfelGridGroupSize) in;
 #include "surfel_grid_visit.glsl"
 
 void visitCell(uint cell, uint id) {

@@ -1,0 +1,10 @@
+#ifndef DD_SURFEL_GRID_CONFIG_H
+#define DD_SURFEL_GRID_CONFIG_H
+
+// C++ 和 GLSL 共用。CPU 分配的格子数量和 dispatch 大小必须与计算着色器一致。
+const int surfelGridResolution = 64; // 中心立方体每轴的格数，也是外区每层沿 U、V 各自的格数。
+const int surfelGridLayers = 16;     // 沿六个面向外各划分 16 层。
+const int surfelGridGroupSize = 64;  // 每个工作组的线程数，与空间划分的分辨率相互独立。
+const int surfelCoverageGroupSize = 16; // Coverage 在屏幕上按 16×16 个采样点分组。
+
+#endif
