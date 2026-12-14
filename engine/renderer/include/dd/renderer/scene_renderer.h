@@ -14,6 +14,7 @@ class CameraGpuResources;
 class GeometryPass;
 class SurfelGenerationPass;
 class SurfelGridBuildPass;
+class SurfelUpdatePass;
 class LightingPass;
 class TransparentPass;
 class ShadowPass;
@@ -56,6 +57,7 @@ private:
     std::unique_ptr<CameraGpuResources> cameraResources_;
     std::unique_ptr<ShadowPass> shadowPass_;
     std::unique_ptr<GeometryPass> geometryPass_;
+    std::unique_ptr<SurfelUpdatePass> surfelUpdatePass_;
     std::unique_ptr<SurfelGenerationPass> surfelGenerationPass_;
     std::unique_ptr<SurfelGridBuildPass> surfelGridBuildPass_;
     std::unique_ptr<LightingPass> lightingPass_;

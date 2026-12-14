@@ -8,19 +8,12 @@
 #include "surfel.glsl"
 
 layout(local_size_x = surfelCoverageGroupSize, local_size_y = surfelCoverageGroupSize) in;
-//圆盘回收信息
-struct SurfelRecycleInfo {
-    uint life;
-    uint frame;
-    uint status;
-    uint lastSeenFrame;
-};
 
 layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
 layout(set = 0, binding = 1, std430) buffer Geometry { Surfel surfels[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Active { uint alive[]; };
 layout(set = 0, binding = 3, std430) readonly buffer Free { uint dead[]; };
-layout(set = 0, binding = 4, std430) writeonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 4, std430) buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
 layout(set = 0, binding = 5) uniform texture2D cameraDepth;
 layout(set = 0, binding = 6) uniform texture2D worldNormals;
 layout(set = 0, binding = 7, std430) readonly buffer Grid {
@@ -36,11 +29,14 @@ layout(push_constant) uniform Generation {
 };
 
 const float targetCoverage = 2.0;
+const float crowdedCoverage = 4.0;
 //当前生成的圆盘半径固定为0.1个世界空间单位。
 const float surfelRadius = 0.1;
 
 // Fill 已将跨格的圆盘登记到所有候选格子，每个采样点只查自己所在的格子。
-float calculateCoverage(uint index, vec3 position, vec3 normal) {
+float calculateCoverage(uint index, vec3 position, vec3 normal, out float strongest, out uint strongestID) {
+    strongest = 0.0;
+    strongestID = 0u;
     //从格子拿到surfel数据
     CellInfo cell = cells[index];
     float coverage = 0.0;
@@ -54,29 +50,35 @@ float calculateCoverage(uint index, vec3 position, vec3 normal) {
         // 法线越一致、距离圆心越近，贡献越大。只限制单个贡献，总覆盖度允许超过 1。
         float alignment = clamp(dot(normal, surfel.normal), 0.0, 1.0);
         float falloff = 1.0 - dist / surfel.radius;
-        coverage += smoothstep(0.0, 1.0, alignment * falloff);
+        float contribution = smoothstep(0.0, 1.0, alignment * falloff);
+        if (contribution <= 0.0) continue;
+        coverage += contribution;
+        if (contribution > strongest) {
+            strongest = contribution;
+            strongestID = id;
+        }
+        // 圆盘对覆盖度有贡献就算被看到。atomicOr 加上可见标记，同时保留已有的过密标记。
+        // 多个像素可能看到同一个圆盘，只有首次置位的线程写最后可见帧。
+        uint oldStatus = atomicOr(recycleInfo[id].status, surfelSeen);
+        if ((oldStatus & surfelSeen) == 0u) recycleInfo[id].lastSeenFrame = generationFrame;
     }
     return coverage;
-}
-
-// lowbias32：把帧号和线程编号打散，避免每帧都从同一个角落开始补点。
-//如果最小覆盖率有多个从这几个线程中随机选取一个生成圆盘
-uint hash32(uint x) {
-    x = (x ^ (x >> 16)) * 0x7feb352du;
-    x = (x ^ (x >> 15)) * 0x846ca68bu;
-    return x ^ (x >> 16);
 }
 
 //shared不能创建时初始化，需要手动初始化
 shared uint minCoverageBits;
 shared uint winningPriority;
+shared uint maxContributionBits;
+shared uint recyclePriority;
 
 // 所有线程都要参加三次组内同步。只有有效且覆盖不足的采样点可以当选。
-bool selectCandidate(bool valid, float coverage, uint seed) {
+bool selectCandidate(bool valid, float coverage, uint seed, float strongest, out bool recycleCandidate) {
     if (gl_LocalInvocationIndex == 0u) {
     //初始化
         minCoverageBits = floatBitsToUint(targetCoverage);
         winningPriority = 0xffffffffu;
+        maxContributionBits = 0u;
+        recyclePriority = 0xffffffffu;
     }
     barrier();//强行让其他线程等第一个线程完成
 
@@ -84,6 +86,8 @@ bool selectCandidate(bool valid, float coverage, uint seed) {
     bool candidate = valid && coverage < targetCoverage;//选择符合条件的线程
     uint bits = floatBitsToUint(coverage);//浮点转uint
     if (candidate) atomicMin(minCoverageBits, bits);
+    // 同步选出组内单个圆盘贡献最大的采样点，检查这里是否过密。
+    if (strongest > 0.0) atomicMax(maxContributionBits, floatBitsToUint(strongest));
     barrier();//等拿到256个线程中的最小覆盖
 
     // 同为最小值时随机选一个。低 8 位保留 16×16 组内的唯一编号，避免随机数碰撞。
@@ -97,7 +101,10 @@ bool selectCandidate(bool valid, float coverage, uint seed) {
     //判断是否自己是最低覆盖率，从相同覆盖率线程中选取一个
     bool lowest = candidate && bits == minCoverageBits;
     if (lowest) atomicMin(winningPriority, priority);
+    bool highest = strongest > 0.0 && floatBitsToUint(strongest) == maxContributionBits;
+    if (highest) atomicMin(recyclePriority, priority);
     barrier();
+    recycleCandidate = highest && priority == recyclePriority && coverage > crowdedCoverage;
     return lowest && priority == winningPriority;
 }
 
@@ -114,8 +121,8 @@ void generateSurfel(vec3 position, vec3 normal) {
     uint id = dead[capacity - 1u - activeIndex];
     //给surfels【id】给数据
     surfels[id] = Surfel(position, surfelRadius, normal, 0.0);
-    //初始化ID的声明周期
-    recycleInfo[id] = SurfelRecycleInfo(1u, 0u, 0u, generationFrame);
+    // 新圆盘来自可见表面。按成员顺序填写满寿命、0 次更新、已看到、当前生成帧号。
+    recycleInfo[id] = SurfelRecycleInfo(surfelMaxLife, 0u, surfelSeen, generationFrame);
     alive[activeIndex] = id;
 }
 
@@ -130,23 +137,31 @@ void main() {
     vec3 normal = vec3(0.0);
     uint cellIndex = invalidSurfelCell;
     float coverage = 0.0;
+    float strongest = 0.0;
+    uint strongestID = 0u;
     float depth = inBounds ? texelFetch(cameraDepth, pixel, 0).r : 1.0;
     if (depth < 1.0) {
         vec2 uv = (vec2(pixel) + 0.5) / vec2(extent);
         position = reconstructWorldPosition(uv, depth);
         normal = decodeNormal(texelFetch(worldNormals, pixel, 0).ba);
         cellIndex = surfelGridIndex(surfelGridCell(position, eye.xyz));
-        if (cellIndex != invalidSurfelCell) coverage = calculateCoverage(cellIndex, position, normal);
+        if (cellIndex != invalidSurfelCell)
+            coverage = calculateCoverage(cellIndex, position, normal, strongest, strongestID);
     }
     if (inBounds) imageStore(coverageMap, samplePixel, vec4(coverage));
 
     uint pixelIndex = uint(samplePixel.y) * uint(imageSize(coverageMap).x) + uint(samplePixel.x);
     uint seed = pixelIndex ^ hash32(generationFrame);
+    bool recycleCandidate;
+    bool generateCandidate = selectCandidate(cellIndex != invalidSurfelCell, coverage, seed, strongest, recycleCandidate);
+    // 给选中的圆盘加上过密标记（0x02 | 0x08 = 0x0A）。其他组还在读取半径，留到下一帧回收。
+    if (recycleCandidate && random01(seed ^ 0x85ebca6bu) < depth * 0.2)
+        atomicOr(recycleInfo[strongestID].status, surfelOvercrowded);
     //是否需要补，不需要直接跳过
-    if (!selectCandidate(cellIndex != invalidSurfelCell, coverage, seed)) return;
+    if (!generateCandidate) return;
 
     // SurfelPlus 的补点概率。新圆盘下一帧才进入网格，不影响本帧其他组的查询。
     float probability = depth * 0.3 * (targetCoverage - coverage);
-    float randomValue = float(hash32(seed ^ 0x9e3779b9u) >> 8) / 16777216.0;
+    float randomValue = random01(seed ^ 0x9e3779b9u);
     if (randomValue < probability) generateSurfel(position, normal);
 }

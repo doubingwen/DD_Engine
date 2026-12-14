@@ -11,6 +11,8 @@ if(NOT glm_FOUND)
 endif()
 
 set(model_shaders
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_update_prepare.comp"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_update.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_prepare.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_count.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_allocate.comp"
@@ -50,7 +52,9 @@ foreach(shader IN LISTS model_shaders)
     if(shader_name MATCHES "^surfel_")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel.glsl")
     endif()
-    if(shader_name MATCHES "^surfel_grid_")
+    if(shader_name MATCHES "^surfel_update")
+        list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h")
+    elseif(shader_name MATCHES "^surfel_grid_")
         list(APPEND extra_includes ${surfel_grid_includes})
     elseif(shader_name STREQUAL "surfel_generate.comp")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h"
@@ -93,6 +97,10 @@ set(renderer_sources
     src/passes/taa_pass.h
     src/passes/taa_pass.cpp
     src/gi/surfel_pool.cpp
+    src/gi/surfel_compute_bindings.h
+    src/gi/surfel_compute_bindings.cpp
+    src/gi/surfel_update_pass.h
+    src/gi/surfel_update_pass.cpp
     src/gi/surfel_generation_pass.h
     src/gi/surfel_generation_pass.cpp
     src/gi/surfel_grid_build_pass.h

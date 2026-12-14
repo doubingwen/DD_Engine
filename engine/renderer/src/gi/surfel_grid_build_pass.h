@@ -1,9 +1,9 @@
 #pragma once
 
 #include "dd/vulkan/device_local_buffer.h"
+#include "surfel_compute_bindings.h"
 #include <cstddef>
 #include <cstdint>
-#include <vector>
 
 namespace dd_renderer {
 class SurfelPool;
@@ -34,10 +34,7 @@ public:
 private:
     void release() noexcept;
     VkDevice device_;
-    VkDescriptorSetLayout setLayout_{};
-    VkDescriptorPool descriptorPool_{};
-    VkPipelineLayout layout_{};
-    VkPipeline prepare_{}, count_{}, allocate_{}, fill_{};
-    std::vector<VkDescriptorSet> sets_;
+    SurfelComputeBindings bindings_;
+    VkPipeline prepareGrid_{}, count_{}, allocate_{}, fill_{};
 };
 } // namespace dd_renderer

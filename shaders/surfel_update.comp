@@ -1,0 +1,61 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "camera.glsl"
+#include "surfel.glsl"
+#include "surfel_grid_config.h"
+
+layout(local_size_x = surfelGridGroupSize) in;
+layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
+layout(set = 0, binding = 1, std430) readonly buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 2, std430) writeonly buffer Active { uint alive[]; };
+layout(set = 0, binding = 3, std430) writeonly buffer Free { uint dead[]; };
+layout(set = 0, binding = 4, std430) buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 5, std430) buffer Snapshot {
+    uint previousCount;
+    uint freeCount;
+    uint previousAlive[];
+};
+
+// 池占用达到 80% 后，远处或长时间未见的圆盘更容易被回收。
+//- 上一帧被看到，寿命恢复到 1200。
+//- 上一帧没被看到，寿命减 1。
+//- 寿命降到 0，回收。
+
+bool shouldRecycle(uint id, SurfelRecycleInfo info, bool seen) {
+    Surfel surfel = surfels[id];
+    if (!(surfel.radius >= 0.001) || isinf(surfel.radius) || info.life == 0u) return true;
+    // 过密标记优先。即使圆盘被看到并已恢复满寿命，也要回收。
+    if ((info.status & surfelOvercrowded) != 0u) return true;
+
+    float occupancy = float(previousCount) / float(alive.length());
+    if (seen || occupancy < 0.8) return false;
+    float distanceFactor = smoothstep(50.0, 100.0, distance(eye.xyz, surfel.position));
+    float age = 1.0 - float(info.life) / float(surfelMaxLife);
+    float probability = occupancy * (0.1 * distanceFactor + 0.4 * age * age);
+    uint seed = id ^ hash32(info.lastSeenFrame + surfelMaxLife - info.life);
+    return random01(seed) < probability;
+}
+
+void main() {
+    //每个线程负责一个圆盘
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= previousCount) return;
+    uint id = previousAlive[i];
+    //获取生命周期
+    SurfelRecycleInfo info = recycleInfo[id];
+    // 用 & 单独检查可见位。例如 0x0A & 0x02 = 0x02，所以两个标记同时存在时 seen 仍为 true。
+    bool seen = (info.status & surfelSeen) != 0u;
+    info.frame = min(info.frame + 1u, 65535u);
+    if (seen) info.life = surfelMaxLife;
+    else if (info.life > 0u) --info.life;
+
+    // 每个旧 ID 只走一个分支。回收的 ID 追加到空闲栈尾，存活 ID 从头连续写入。
+    if (shouldRecycle(id, info, seen)) {
+        dead[atomicAdd(freeCount, 1u)] = id;
+        info.life = 0u;
+    } else {
+        alive[atomicAdd(aliveCount, 1u)] = id;
+    }
+    info.status = 0u; // 上一帧的标记已用完，清零后由本帧 Generate 重新标记。
+    recycleInfo[id] = info;
+}

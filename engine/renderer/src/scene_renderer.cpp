@@ -3,6 +3,7 @@
 #include "camera/camera_gpu_resources.h"
 #include "gi/surfel_generation_pass.h"
 #include "gi/surfel_grid_build_pass.h"
+#include "gi/surfel_update_pass.h"
 #include "passes/geometry_pass.h"
 #include "passes/lighting_pass.h"
 #include "passes/shadow_pass.h"
@@ -152,6 +153,10 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
     const ShadowMap shadow = shadowPass_->record(commands, frameIndex, extent);
     const GBuffer& gbuffer = geometryPass_->record(commands, frameIndex, extent, cameraBindings, previousMVP_);
     if (const SurfelPool* pool = scene_.surfelPool()) {
+        if (!surfelUpdatePass_) {
+            surfelUpdatePass_ = std::make_unique<SurfelUpdatePass>(
+                device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
+        }
         if (!surfelGridBuildPass_) {
             surfelGridBuildPass_ = std::make_unique<SurfelGridBuildPass>(
                 device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
@@ -160,7 +165,8 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
             surfelGenerationPass_ = std::make_unique<SurfelGenerationPass>(
                 device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
         }
-        // 先用已有圆盘重建网格；本帧新生成的圆盘在下帧登记。
+        // 先消费上一帧的可见和过密标记，回收后再建表。本帧新生成的圆盘在下帧登记。
+        surfelUpdatePass_->record(commands, frameIndex, cameraBindings.set, *pool);
         const SurfelGrid grid = surfelGridBuildPass_->record(commands, frameIndex, cameraBindings.set, *pool);
         surfelGenerationPass_->record(commands, frameIndex, gbuffer, cameraBindings.set, *pool, grid);
     }

@@ -39,7 +39,7 @@ public:
     const dd_vulkan::DeviceLocalBuffer surfels;
     /// 活跃槽位编号表。遍历到第 i 项时，先取 id = alive[i]，再用 id 访问圆盘及其回收信息。
     const dd_vulkan::DeviceLocalBuffer alive;
-    /// 空闲槽位编号表，初始依次存放 0 到 capacity - 1。生成圆盘时从这里领取编号，回收时归还。
+    /// 空闲栈。更新或生成结束时，前 capacity - aliveCount 项有效，尾部取出和归还 ID。
     const dd_vulkan::DeviceLocalBuffer dead;
     /// 按槽位编号存储生命周期数据。recycleInfo[id] 记录同一个圆盘的剩余寿命、已存活帧数和状态。
     const dd_vulkan::DeviceLocalBuffer recycleInfo;

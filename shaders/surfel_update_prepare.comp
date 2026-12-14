@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "surfel_grid_config.h"
+
+layout(local_size_x = surfelGridGroupSize) in;
+layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
+layout(set = 0, binding = 2, std430) readonly buffer Active { uint alive[]; };
+layout(set = 0, binding = 5, std430) writeonly buffer Snapshot {
+    uint previousCount;
+    uint freeCount;
+    uint previousAlive[];
+};
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    // 只有线程 0 访问计数器。其他组不能用正在被清零的 aliveCount 判断边界。
+    if (i == 0u) {
+        previousCount = aliveCount;//保存上一帧的存活圆盘数量
+        //计算空闲圆盘数量
+        freeCount = uint(alive.length()) - aliveCount;
+        //清空活跃数量
+        aliveCount = 0u;
+    }
+    //其他线程负责负责ID
+    // 备份原来的活跃名单，复制整张索引表，Update 只读取前 previousCount 项。
+    if (i < alive.length()) previousAlive[i] = alive[i];
+}
