@@ -149,11 +149,13 @@ int main(int argc, char** argv) {
         if (argc > 2) throw std::runtime_error("Usage: dd_sandbox [model-file]");
         populateScene(scene, device, physicalDevice.handle, argc == 2 ? std::filesystem::path(argv[1]) : startupModel());
         dd_renderer::SceneRenderer renderer(device, physicalDevice.handle, surface.handle(), scene);
-        std::cout << "Camera: hold right mouse and drag to look, WASD to move, T to toggle TAA" << std::endl;
+        std::cout << "Camera: hold right mouse and drag to look, WASD to move, T to toggle TAA, V to toggle surfels" << std::endl;
         window.show();
 
         bool taaEnabled = true;
         bool previousT = false;
+        bool surfelViewEnabled = false;
+        bool previousV = false;
         bool firstFramePresented = false;
         using Clock = std::chrono::steady_clock;
         auto lastFrame = Clock::now();
@@ -178,6 +180,12 @@ int main(int argc, char** argv) {
                 renderer.setTaaEnabled(taaEnabled);
             }
             previousT = tDown;
+            const bool vDown = window.keyDown('V');
+            if (vDown && !previousV) {
+                surfelViewEnabled = !surfelViewEnabled;
+                renderer.setSurfelVisualizationEnabled(surfelViewEnabled);
+            }
+            previousV = vDown;
             const auto mouse = window.takeMouseLookDelta();
             auto& camera = scene.activeCamera();
             camera.look(static_cast<float>(mouse.x), static_cast<float>(mouse.y));
@@ -191,7 +199,8 @@ int main(int argc, char** argv) {
             const std::chrono::duration<double> sampleDuration = sampleEnd - fpsSampleStart;
             if (sampleDuration >= std::chrono::seconds(1)) {
                 const double fps = presentedFrames / sampleDuration.count();
-                const auto title = std::format(L"{} | {:.1f} FPS | TAA {}", windowTitle, fps, taaEnabled ? L"ON" : L"OFF");
+                const auto mode = surfelViewEnabled ? L"Surfels [V]" : (taaEnabled ? L"TAA ON" : L"TAA OFF");
+                const auto title = std::format(L"{} | {:.1f} FPS | {}", windowTitle, fps, mode);
                 window.setTitle(title.c_str());
                 fpsSampleStart = sampleEnd;
                 presentedFrames = 0;

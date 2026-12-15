@@ -4,6 +4,7 @@
 #include "gi/surfel_generation_pass.h"
 #include "gi/surfel_grid_build_pass.h"
 #include "gi/surfel_update_pass.h"
+#include "gi/surfel_visualization_pass.h"
 #include "passes/geometry_pass.h"
 #include "passes/lighting_pass.h"
 #include "passes/shadow_pass.h"
@@ -131,6 +132,14 @@ void SceneRenderer::setTaaEnabled(bool enabled) noexcept {
     }
 }
 
+void SceneRenderer::setSurfelVisualizationEnabled(bool enabled) noexcept {
+    enabled = enabled && scene_.surfelPool() != nullptr;
+    if (surfelViewEnabled_ != enabled) {
+        surfelViewEnabled_ = enabled;
+        resetTemporalHistory();
+    }
+}
+
 void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
                                    VkExtent2D extent, VkFormat colorFormat) {
     const VkCommandBuffer commands = frames_[frameIndex].commands;
@@ -143,16 +152,19 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
 
     const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
     const CameraView view = scene_.activeCamera().buildView(aspect);
-    const glm::vec2 jitter = taaEnabled_ ? TAAPass::jitterNdc(jitterIndex_, extent) : glm::vec2(0.0f);
-    const CameraBindings cameraBindings = cameraResources_->update(frameIndex, view, jitter);
+    // 圆盘视图不使用亚像素抖动，便于观察圆心和边界。
+    const glm::vec2 jitter = taaEnabled_ && !surfelViewEnabled_ ? TAAPass::jitterNdc(jitterIndex_, extent) : glm::vec2(0.0f);
+    const CameraBindings cameraBindings = cameraResources_->update(frameIndex, view, extent, jitter);
     const auto objects = scene_.objects();
     previousMVP_.resize(objects.size(), Matrix4{0.0f});
     currentMVP_.resize(objects.size());
     for (std::size_t i = 0; i < objects.size(); ++i)
         currentMVP_[i] = view.viewProjection * objects[i].modelMatrix;
-    const ShadowMap shadow = shadowPass_->record(commands, frameIndex, extent);
+    ShadowMap shadow{};
+    if (!surfelViewEnabled_) shadow = shadowPass_->record(commands, frameIndex, extent);
     const GBuffer& gbuffer = geometryPass_->record(commands, frameIndex, extent, cameraBindings, previousMVP_);
-    if (const SurfelPool* pool = scene_.surfelPool()) {
+    const SurfelPool* pool = scene_.surfelPool();
+    if (pool) {
         if (!surfelUpdatePass_) {
             surfelUpdatePass_ = std::make_unique<SurfelUpdatePass>(
                 device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
@@ -172,12 +184,20 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
     }
 
     transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);
-    const VkImageView litColor = taaEnabled_ ? taaPass_->prepareLightingTarget(commands, frameIndex, extent) : image.view;
-    const VkFormat litFormat = taaEnabled_ ? TAAPass::hdrFormat : colorFormat;
-    lightingPass_->record(commands, frameIndex, litColor, extent, litFormat, gbuffer, cameraBindings, shadow, scene_);
-    transparentPass_->record(commands, litColor, litFormat, gbuffer.depth.view(), extent, scene_, view.view, cameraBindings, shadow);
-    if (taaEnabled_) {
-        taaPass_->record(commands, frameIndex, gbuffer, image.view, colorFormat, historyValid_);
+    if (surfelViewEnabled_) {
+        if (!surfelVisualizationPass_) {
+            surfelVisualizationPass_ = std::make_unique<SurfelVisualizationPass>(
+                device_.handle(), static_cast<std::uint32_t>(frames_.size()));
+        }
+        surfelVisualizationPass_->record(commands, frameIndex, image.view, colorFormat, gbuffer, cameraBindings, *pool);
+    } else {
+        const VkImageView litColor = taaEnabled_ ? taaPass_->prepareLightingTarget(commands, frameIndex, extent) : image.view;
+        const VkFormat litFormat = taaEnabled_ ? TAAPass::hdrFormat : colorFormat;
+        lightingPass_->record(commands, frameIndex, litColor, extent, litFormat, gbuffer, cameraBindings, shadow, scene_);
+        transparentPass_->record(commands, litColor, litFormat, gbuffer.depth.view(), extent, scene_, view.view, cameraBindings, shadow);
+        if (taaEnabled_) {
+            taaPass_->record(commands, frameIndex, gbuffer, image.view, colorFormat, historyValid_);
+        }
     }
     transitionSwapchainImage(commands, image.handle, colorAttachmentWrite, readyForPresent);
 
@@ -263,8 +283,8 @@ bool SceneRenderer::draw(VkExtent2D windowExtent) {
     checkVkResult(vkResetFences(handle, 1, &frame.submissionFinished), "vkResetFences");
     checkVkResult(vkQueueSubmit2(device_.graphicsQueue(), 1, &submitInfo, frame.submissionFinished), "vkQueueSubmit2");
     previousMVP_.swap(currentMVP_);
-    historyValid_ = taaEnabled_;
-    ++jitterIndex_;
+    historyValid_ = taaEnabled_ && !surfelViewEnabled_;
+    if (historyValid_) ++jitterIndex_;
     frameIndex_ = (frameIndex_ + 1) % frames_.size();
 
     // 呈现队列等待绘制完成信号量，CPU 可以继续准备下一帧。

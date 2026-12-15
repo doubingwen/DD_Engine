@@ -15,6 +15,7 @@ class GeometryPass;
 class SurfelGenerationPass;
 class SurfelGridBuildPass;
 class SurfelUpdatePass;
+class SurfelVisualizationPass;
 class LightingPass;
 class TransparentPass;
 class ShadowPass;
@@ -34,6 +35,8 @@ public:
     [[nodiscard]] bool draw(VkExtent2D windowExtent);
 
     void setTaaEnabled(bool enabled) noexcept;
+    /// 有圆盘池时可切换到圆盘视图。保留正常渲染的 TAA 开关和池中已有的圆盘。
+    void setSurfelVisualizationEnabled(bool enabled) noexcept;
     /// 切镜后调用，使下一帧只采用当前画面。
     void resetTemporalHistory() noexcept;
 
@@ -60,6 +63,7 @@ private:
     std::unique_ptr<SurfelUpdatePass> surfelUpdatePass_;
     std::unique_ptr<SurfelGenerationPass> surfelGenerationPass_;
     std::unique_ptr<SurfelGridBuildPass> surfelGridBuildPass_;
+    std::unique_ptr<SurfelVisualizationPass> surfelVisualizationPass_;
     std::unique_ptr<LightingPass> lightingPass_;
     std::unique_ptr<TransparentPass> transparentPass_;
     std::unique_ptr<dd_vulkan::Swapchain> swapchain_;
@@ -74,6 +78,7 @@ private:
     unsigned jitterIndex_ = 0;
     bool historyValid_ = false;
     bool taaEnabled_ = true;
+    bool surfelViewEnabled_ = false;
 };
 
 } // namespace dd_renderer

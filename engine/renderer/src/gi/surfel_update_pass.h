@@ -5,7 +5,32 @@
 
 namespace dd_renderer {
 class SurfelPool;
-
+/*
+          上一帧 Generate
+                 │
+          写入 recycleInfo
+                 │
+                 ▼
+        UpdatePrepare.comp
+         ├── 备份 alive
+         ├── 保存 previousCount
+         ├── 计算 freeCount
+         └── 清零 aliveCount
+                 │
+                 ▼
+          Update.comp
+         ├── 获取圆盘ID
+         ├── 读取生命周期
+         ├── 更新剩余寿命
+         ├── 判断是否回收
+         └── 清空状态标记
+                 │
+   ┌──────┴──────┐
+   ▼                          ▼
+   存活                       回收
+   │                          │
+  alive                        dead
+*/
 /// 在建表前更新圆盘寿命，回收失效 ID，并将存活的 ID 连续写回 alive。
 class SurfelUpdatePass {
 public:

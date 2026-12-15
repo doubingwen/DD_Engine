@@ -5,6 +5,30 @@ const float surfelGridWidth = 96.0; // 中心区边长，三个轴相对相机�
 const float surfelGridGrowth = 1.3; // 外区沿主轴的层厚每向外一层乘以 1.3。
 const uint invalidSurfelCell = 0xffffffffu;
 
+// 到相机的最大轴向偏移决定所在网格区域。相机原地转向时这个距离不变。
+float surfelGridDepth(vec3 cameraOffset) {
+    vec3 a = abs(cameraOffset);
+    return max(a.x, max(a.y, a.z));
+}
+
+// Generate 和 Update 共用。新圆盘或上帧未被看到的圆盘传入 0，直接采用目标半径。
+float calculateSurfelRadius(vec3 worldPosition, float previousRadius) {
+    const float targetRadiusPixels = 40.0; // 按全分辨率估算圆盘在屏幕上的半径。
+    const float minRadius = 0.05;          // 靠近表面时限制圆盘密度，单位为世界空间长度。
+    vec3 offset = worldPosition - eye.xyz;
+
+    // |P[1][1]| 是垂直半视场角正切的倒数。用相机距离估算该处一个像素的世界尺寸。
+    float pixelSize = 2.0 * length(offset) / (abs(P[1][1]) * viewportSize.y);
+    // 中心区上限为半格（0.75）。外区在面内的格宽为 2 * depth / resolution，取其一半。
+    float depth = max(0.5 * surfelGridWidth, surfelGridDepth(offset));
+    float maxRadius = depth / float(surfelGridResolution);
+    float target = clamp(targetRadiusPixels * pixelSize, minRadius, maxRadius);
+
+    if (previousRadius <= 0.0) return target;
+    // 可见圆盘每帧向目标靠近 10%。相机从远处跳到近处时立即遵守新的网格上限。
+    return min(mix(previousRadius, target, 0.1), maxRadius);
+}
+
 // 把面内投影坐标 [-1, 1] 映射到格号 [0, 63]。内部边界用 ceil 再减 1，归入较小的格号。
 ivec2 surfelFaceCell(vec2 projected) {
     ivec2 uv = ivec2(ceil(projected * (0.5 * surfelGridResolution))) + surfelGridResolution / 2 - 1;
@@ -18,7 +42,7 @@ ivec4 surfelGridCell(vec3 worldPosition, vec3 cameraPosition) {
     vec3 p = worldPosition - cameraPosition;
     vec3 a = abs(p);
     // 用三个轴中最大的绝对偏移量判定立方体范围。这里的 depth 与相机朝向无关。
-    float depth = max(a.x, max(a.y, a.z));
+    float depth = surfelGridDepth(p);
     const float halfWidth = 0.5 * surfelGridWidth;
     const float spacing = surfelGridWidth / float(surfelGridResolution);
     if (depth <= halfWidth) {

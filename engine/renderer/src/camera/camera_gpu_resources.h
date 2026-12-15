@@ -27,7 +27,8 @@ public:
     CameraGpuResources& operator=(const CameraGpuResources&) = delete;
 
     // 调用方等到该帧槽空闲后再更新。返回的描述集指向刚写入的 UBO。
-    [[nodiscard]] CameraBindings update(std::size_t frameIndex, const CameraView& view, glm::vec2 jitterNdc);
+    [[nodiscard]] CameraBindings update(std::size_t frameIndex, const CameraView& view,
+                                        VkExtent2D extent, glm::vec2 jitterNdc);
 
 private:
     /// 一组配对的帧资源，set 的 binding 0 始终指向这个 buffer。

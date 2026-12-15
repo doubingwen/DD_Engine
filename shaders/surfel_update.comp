@@ -2,11 +2,11 @@
 #extension GL_GOOGLE_include_directive : require
 #include "camera.glsl"
 #include "surfel.glsl"
-#include "surfel_grid_config.h"
+#include "surfel_grid.glsl"
 
 layout(local_size_x = surfelGridGroupSize) in;
 layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
-layout(set = 0, binding = 1, std430) readonly buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 1, std430) buffer Geometry { Surfel surfels[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Active { uint alive[]; };
 layout(set = 0, binding = 3, std430) writeonly buffer Free { uint dead[]; };
 layout(set = 0, binding = 4, std430) buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
@@ -23,12 +23,14 @@ layout(set = 0, binding = 5, std430) buffer Snapshot {
 
 bool shouldRecycle(uint id, SurfelRecycleInfo info, bool seen) {
     Surfel surfel = surfels[id];
+    // 过小或无限的大的圆盘直接回收。寿命为 0 的圆盘也回收。
     if (!(surfel.radius >= 0.001) || isinf(surfel.radius) || info.life == 0u) return true;
     // 过密标记优先。即使圆盘被看到并已恢复满寿命，也要回收。
     if ((info.status & surfelOvercrowded) != 0u) return true;
 
     float occupancy = float(previousCount) / float(alive.length());
     if (seen || occupancy < 0.8) return false;
+
     float distanceFactor = smoothstep(50.0, 100.0, distance(eye.xyz, surfel.position));
     float age = 1.0 - float(info.life) / float(surfelMaxLife);
     float probability = occupancy * (0.1 * distanceFactor + 0.4 * age * age);
@@ -37,23 +39,26 @@ bool shouldRecycle(uint id, SurfelRecycleInfo info, bool seen) {
 }
 
 void main() {
-    //每个线程负责一个圆盘
+    //每个线程负责一个旧的活跃圆盘
     uint i = gl_GlobalInvocationID.x;
     if (i >= previousCount) return;
     uint id = previousAlive[i];
     //获取生命周期
     SurfelRecycleInfo info = recycleInfo[id];
     // 用 & 单独检查可见位。例如 0x0A & 0x02 = 0x02，所以两个标记同时存在时 seen 仍为 true。
-    bool seen = (info.status & surfelSeen) != 0u;
+    bool seen = (info.status & surfelSeen) != 0u; //通过surfelSeen 只找状态中的可见位
     info.frame = min(info.frame + 1u, 65535u);
-    if (seen) info.life = surfelMaxLife;
-    else if (info.life > 0u) --info.life;
+    if (seen) info.life = surfelMaxLife;//每次可见时刷新生命周期
+    else if (info.life > 0u) --info.life; //不可见-1
 
     // 每个旧 ID 只走一个分支。回收的 ID 追加到空闲栈尾，存活 ID 从头连续写入。
     if (shouldRecycle(id, info, seen)) {
         dead[atomicAdd(freeCount, 1u)] = id;
         info.life = 0u;
     } else {
+        // 先判断回收，再更新存活圆盘。随后 Count、Fill 和 Coverage 都读取这个新半径。
+        float previousRadius = seen ? surfels[id].radius : 0.0;
+        surfels[id].radius = calculateSurfelRadius(surfels[id].position, previousRadius);
         alive[atomicAdd(aliveCount, 1u)] = id;
     }
     info.status = 0u; // 上一帧的标记已用完，清零后由本帧 Generate 重新标记。

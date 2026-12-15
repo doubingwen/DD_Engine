@@ -15,9 +15,11 @@ struct CameraUniforms {
     Matrix4 P;
     std::array<float, 4> eye;
     Matrix4 inverseVP;
-    std::array<float, 4> jitter;
+    std::array<float, 2> jitter;
+    std::array<float, 2> viewportSize;
 };
-static_assert(offsetof(CameraUniforms, jitter) == 208);
+static_assert(offsetof(CameraUniforms, jitter) == 208 && offsetof(CameraUniforms, viewportSize) == 216);
+static_assert(sizeof(CameraUniforms) == 224);
 static_assert(offsetof(CameraUniforms, V) == 0 && offsetof(CameraUniforms, P) == 64);
 static_assert(offsetof(CameraUniforms, eye) == 128 && offsetof(CameraUniforms, inverseVP) == 144);
 
@@ -86,13 +88,15 @@ void CameraGpuResources::release() noexcept {
     vkDestroyDescriptorSetLayout(device_, layout_, nullptr);
 }
 
-CameraBindings CameraGpuResources::update(std::size_t frameIndex, const CameraView& view, glm::vec2 jitterNdc) {
+CameraBindings CameraGpuResources::update(std::size_t frameIndex, const CameraView& view,
+                                          VkExtent2D extent, glm::vec2 jitterNdc) {
     const CameraUniforms uniforms{
         .V = view.view,
         .P = view.projection,
         .eye = {view.position.x, view.position.y, view.position.z, 1},
         .inverseVP = view.inverseViewProjection,
-        .jitter = {jitterNdc.x, jitterNdc.y, 0, 0},
+        .jitter = {jitterNdc.x, jitterNdc.y},
+        .viewportSize = {static_cast<float>(extent.width), static_cast<float>(extent.height)},
     };
     auto& frame = frames_[frameIndex];
     frame.buffer->write(std::as_bytes(std::span{&uniforms, 1}));

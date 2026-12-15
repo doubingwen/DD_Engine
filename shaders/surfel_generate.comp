@@ -28,10 +28,10 @@ layout(push_constant) uniform Generation {
     uint generationFrame;
 };
 
-const float targetCoverage = 2.0;
-const float crowdedCoverage = 4.0;
-//当前生成的圆盘半径固定为0.1个世界空间单位。
-const float surfelRadius = 0.1;
+// 覆盖度是附近圆盘的贡献之和，单个圆盘最多贡献 1。目标越低，同一表面需要的圆盘越少。
+const float targetCoverage = 0.75;
+// 保留补点和回收之间的间隔，减少同一区域反复生成、回收。
+const float crowdedCoverage = 2.75;
 
 // Fill 已将跨格的圆盘登记到所有候选格子，每个采样点只查自己所在的格子。
 float calculateCoverage(uint index, vec3 position, vec3 normal, out float strongest, out uint strongestID) {
@@ -59,13 +59,15 @@ float calculateCoverage(uint index, vec3 position, vec3 normal, out float strong
         }
         // 圆盘对覆盖度有贡献就算被看到。atomicOr 加上可见标记，同时保留已有的过密标记。
         // 多个像素可能看到同一个圆盘，只有首次置位的线程写最后可见帧。
+        //与运算，0与1 是1 1与1 还是1
         uint oldStatus = atomicOr(recycleInfo[id].status, surfelSeen);
+        //如果上一帧状态还是被看见，lastSeenFrame设置为当前帧
         if ((oldStatus & surfelSeen) == 0u) recycleInfo[id].lastSeenFrame = generationFrame;
     }
     return coverage;
 }
 
-//shared不能创建时初始化，需要手动初始化
+//shared不能创建时初始化，需要手动初始化，都是group共享
 shared uint minCoverageBits;
 shared uint winningPriority;
 shared uint maxContributionBits;
@@ -76,9 +78,9 @@ bool selectCandidate(bool valid, float coverage, uint seed, float strongest, out
     if (gl_LocalInvocationIndex == 0u) {
     //初始化
         minCoverageBits = floatBitsToUint(targetCoverage);
-        winningPriority = 0xffffffffu;
-        maxContributionBits = 0u;
-        recyclePriority = 0xffffffffu;
+        winningPriority = 0xffffffffu;//
+        maxContributionBits = 0u; //最大贡献为 0
+        recyclePriority = 0xffffffffu;//
     }
     barrier();//强行让其他线程等第一个线程完成
 
@@ -98,12 +100,17 @@ bool selectCandidate(bool valid, float coverage, uint seed, float strongest, out
    └────────────────────────┴──────────┘
    */
     uint priority = (hash32(seed) << 8) | gl_LocalInvocationIndex;
-    //判断是否自己是最低覆盖率，从相同覆盖率线程中选取一个
+    //判断是否自己是最低覆盖率（小于指定覆盖率），设置为生成线程
     bool lowest = candidate && bits == minCoverageBits;
     if (lowest) atomicMin(winningPriority, priority);
     bool highest = strongest > 0.0 && floatBitsToUint(strongest) == maxContributionBits;
+    //判断自己是否拥有最大单圆盘贡献，设置为回收线程。有可能多个线程都是回收线程
     if (highest) atomicMin(recyclePriority, priority);
     barrier();
+    //判断是否具有回收机制，
+    //自己拥有组内最大的单圆盘贡献。
+    //自己的优先级等于最终获胜的优先级。
+    //自己的覆盖度超过 crowdedCoverage。
     recycleCandidate = highest && priority == recyclePriority && coverage > crowdedCoverage;
     return lowest && priority == winningPriority;
 }
@@ -119,13 +126,42 @@ void generateSurfel(vec3 position, vec3 normal) {
     }
     //从dead尾部取一个圆盘ID
     uint id = dead[capacity - 1u - activeIndex];
-    //给surfels【id】给数据
-    surfels[id] = Surfel(position, surfelRadius, normal, 0.0);
+    // 复用 ID 时，按新位置计算初始半径，不沿用上一个圆盘的半径。
+    float radius = calculateSurfelRadius(position, 0.0);
+    surfels[id] = Surfel(position, radius, normal, 0.0);
     // 新圆盘来自可见表面。按成员顺序填写满寿命、0 次更新、已看到、当前生成帧号。
     recycleInfo[id] = SurfelRecycleInfo(surfelMaxLife, 0u, surfelSeen, generationFrame);
     alive[activeIndex] = id;
 }
-
+/*
+                  main()
+                     │
+            从 GBuffer 读取数据
+                     │
+             重建世界坐标、法线
+                     │
+              查询所在空间格子
+                     │
+                     ▼
+           calculateCoverage()
+           ├── 计算覆盖率
+           ├── 标记可见圆盘
+           └── 记录贡献最大的圆盘
+                     │
+                     ▼
+              selectCandidate()
+             /                 \
+      选择最低覆盖率          选择最大单圆盘贡献
+            │                       │
+  coverage < targetCoverage    coverage > crowdedCoverage
+            │                       │
+          概率判断                概率判断
+            │                       │
+            ▼                       ▼
+      generateSurfel()        标记过密圆盘
+            │                       │
+         创建新圆盘             下帧Update回收
+*/
 void main() {
     ivec2 samplePixel = ivec2(gl_GlobalInvocationID.xy);
     ivec2 pixel = samplePixel * 2;
@@ -137,8 +173,8 @@ void main() {
     vec3 normal = vec3(0.0);
     uint cellIndex = invalidSurfelCell;
     float coverage = 0.0;
-    float strongest = 0.0;
-    uint strongestID = 0u;
+    float strongest = 0.0; //	单个圆盘的最大贡献值
+    uint strongestID = 0u; // 	贡献最大的圆盘 ID
     float depth = inBounds ? texelFetch(cameraDepth, pixel, 0).r : 1.0;
     if (depth < 1.0) {
         vec2 uv = (vec2(pixel) + 0.5) / vec2(extent);
@@ -155,7 +191,7 @@ void main() {
     bool recycleCandidate;
     bool generateCandidate = selectCandidate(cellIndex != invalidSurfelCell, coverage, seed, strongest, recycleCandidate);
     // 给选中的圆盘加上过密标记（0x02 | 0x08 = 0x0A）。其他组还在读取半径，留到下一帧回收。
-    if (recycleCandidate && random01(seed ^ 0x85ebca6bu) < depth * 0.2)
+    if (recycleCandidate && random01(seed ^ 0x85ebca6bu) < depth * 0.2)//计算回收概率
         atomicOr(recycleInfo[strongestID].status, surfelOvercrowded);
     //是否需要补，不需要直接跳过
     if (!generateCandidate) return;

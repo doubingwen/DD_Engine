@@ -16,6 +16,12 @@ DD_Engine 是一个用 C++20 和 Vulkan 1.3 编写的实时渲染引擎。Window
 
 用 RenderDoc 检查透明混合时，可以在延迟光照的全屏 Draw 和 TAA 的全屏 Draw 之间找玻璃的 `vkCmdDrawIndexed`。选中该事件，颜色附件中已经有不透明场景，管线的颜色混合已开启。
 
+### 观察 Surfel 圆盘
+
+按 **V** 切换正常画面和圆盘视图。两种模式都在 GeometryPass 后执行 [更新与回收](engine/renderer/src/gi/surfel_update_pass.cpp)、[空间网格构建](engine/renderer/src/gi/surfel_grid_build_pass.cpp) 和 [生成](engine/renderer/src/gi/surfel_generation_pass.cpp)。圆盘视图跳过阴影、光照、透明和 TAA，由 [SurfelVisualizationPass](engine/renderer/src/gi/surfel_visualization_pass.cpp) 直接显示池中的存活圆盘。切回时保留圆盘池和原来的 TAA 开关。
+
+每个圆盘的颜色由槽位 ID 决定，白点标出圆心，暗边标出半径。黑色表示该像素没有画出圆盘，可能是背景、圆盘之间的空隙或深度不匹配。这个视图展示圆盘几何，颜色不代表覆盖度或间接光强度。
+
 ### GBuffer 附件
 
 | 附件 | 存储内容 |
@@ -45,7 +51,7 @@ $vsCmake = Join-Path $vsInstall 'Common7\IDE\CommonExtensions\Microsoft\CMake\CM
 .\out\build\vs2026\apps\sandbox\Debug\dd_sandbox.exe .\assets\models\viking_room\viking_room.obj
 ```
 
-默认窗口绘制区域为 **2560 × 1440**，渲染分辨率随窗口尺寸变化。**W/S** 沿视线前进或后退，**A/D** 左右平移，**按住鼠标右键拖动**转动视角，**T** 切换默认开启的 TAA。窗口标题显示帧率和 TAA 状态。
+默认窗口绘制区域为 **2560 × 1440**，渲染分辨率随窗口尺寸变化。**W/S** 沿视线前进或后退，**A/D** 左右平移，**按住鼠标右键拖动**转动视角，**T** 切换默认开启的 TAA，**V** 切换 Surfel 圆盘视图。窗口标题显示帧率和当前模式。
 
 ### 运行 Bistro 室内外场景
 

@@ -18,6 +18,8 @@ set(model_shaders
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_allocate.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_fill.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_generate.comp"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_visualize.vert"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_visualize.frag"
     "${PROJECT_SOURCE_DIR}/shaders/lighting.vert"
     "${PROJECT_SOURCE_DIR}/shaders/lighting.frag"
     "${PROJECT_SOURCE_DIR}/shaders/taa.frag"
@@ -52,11 +54,11 @@ foreach(shader IN LISTS model_shaders)
     if(shader_name MATCHES "^surfel_")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel.glsl")
     endif()
-    if(shader_name MATCHES "^surfel_update")
+    if(shader_name STREQUAL "surfel_update_prepare.comp")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h")
     elseif(shader_name MATCHES "^surfel_grid_")
         list(APPEND extra_includes ${surfel_grid_includes})
-    elseif(shader_name STREQUAL "surfel_generate.comp")
+    elseif(shader_name STREQUAL "surfel_generate.comp" OR shader_name STREQUAL "surfel_update.comp")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h"
                                    "${PROJECT_SOURCE_DIR}/shaders/surfel_grid.glsl")
     endif()
@@ -103,6 +105,8 @@ set(renderer_sources
     src/gi/surfel_update_pass.cpp
     src/gi/surfel_generation_pass.h
     src/gi/surfel_generation_pass.cpp
+    src/gi/surfel_visualization_pass.h
+    src/gi/surfel_visualization_pass.cpp
     src/gi/surfel_grid_build_pass.h
     src/gi/surfel_grid_build_pass.cpp
 )

@@ -1,0 +1,48 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "camera.glsl"
+#include "surfel.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+
+layout(location = 0) out vec2 localPosition;
+layout(location = 1) out vec3 worldPosition;
+layout(location = 2) flat out float radius;
+layout(location = 3) flat out vec3 color;
+layout(location = 4) flat out vec2 centerPixel;
+
+void main() {
+    // 一个实例对应池中的一个固定 ID。alive 的压紧顺序每帧可能变化，按 ID 画能稳定重叠顺序。
+    uint id = uint(gl_InstanceIndex);
+    // 未使用和已回收槽位的 life 都为 0。把它的六个顶点全部移出裁剪空间。
+    if (recycleInfo[id].life == 0u) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+
+    // 在圆盘自身的切平面内展开两个三角形。法线接近 Z 轴时换一个参考轴。
+    Surfel surfel = surfels[id];
+    vec3 axis = abs(surfel.normal.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
+    vec3 tangent = normalize(cross(axis, surfel.normal));
+    vec3 bitangent = cross(surfel.normal, tangent);
+    const vec2 corners[6] = vec2[](
+        vec2(-1, -1), vec2(1, -1), vec2(1, 1),
+        vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
+    localPosition = corners[gl_VertexIndex];
+    radius = surfel.radius;
+    worldPosition = surfel.position + radius * (localPosition.x * tangent + localPosition.y * bitangent);
+    mat4 vp = P * V;
+    gl_Position = vp * vec4(worldPosition, 1.0);
+    gl_Position.xy += jitter * gl_Position.w;
+
+    // 单独投影圆心，让白点始终保持相同的屏幕尺寸。
+    vec4 center = vp * vec4(surfel.position, 1.0);
+    centerPixel = center.w > 0.0 ? (center.xy / center.w + jitter + 1.0) * 0.5 * viewportSize : vec2(-10.0);
+
+    // 颜色只取决于槽位编号，便于移动相机时辨认同一个圆盘。
+    uint hash = hash32(id);
+    vec3 rgb = vec3(hash & 255u, (hash >> 8) & 255u, (hash >> 16) & 255u) / 255.0;
+    color = 0.06 + 0.9 * rgb * rgb;
+}
