@@ -2,12 +2,29 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+
+
+def set_interior_lamp_strength(asset, strength):
+    # Only the restaurant's lamps. Keep shop signs, string lights and street lamps unchanged.
+    lamps = {"MASTER_Interior_01_Paris_Lantern", "Paris_Ceiling_Lamp",
+             "Paris_CeilingFan", "Paris_Wall_Light_Interior"}
+    extension = "KHR_materials_emissive_strength"
+    count = 0
+    for material in asset["materials"]:
+        if material.get("name") not in lamps or "emissiveTexture" not in material:
+            continue
+        material.setdefault("extensions", {}).setdefault(extension, {})["emissiveStrength"] = strength
+        count += 1
+    if count and extension not in asset.setdefault("extensionsUsed", []):
+        asset["extensionsUsed"].append(extension)
+    return count
 
 
 def set_bistro_sidedness(material):
@@ -92,7 +109,7 @@ def export_geometry(source, output):
     (output / "texture_sources.json").write_text(json.dumps(textures), encoding="utf-8")
 
 
-def prepare_assets(archive, blender, destination, max_size, scene):
+def prepare_assets(archive, blender, destination, max_size, scene, lamp_strength):
     from io import BytesIO
     from PIL import Image, ImageOps
     import numpy as np
@@ -180,6 +197,7 @@ def prepare_assets(archive, blender, destination, max_size, scene):
                 if "Emissive" in files:
                     material["emissiveTexture"] = convert_texture("Emissive", files["Emissive"])
                     material["emissiveFactor"] = [1, 1, 1]
+            set_interior_lamp_strength(asset, lamp_strength)
             gltf.write_text(json.dumps(asset, separators=(",", ":")), encoding="utf-8")
             (output / "LICENSE.txt").write_bytes(source.read(prefix + "LICENSE.txt"))
             credits = (
@@ -204,13 +222,35 @@ if __name__ == "__main__":
         export_geometry(fbx, output)
     else:
         parser = argparse.ArgumentParser(description=__doc__)
-        parser.add_argument("archive", type=Path)
-        parser.add_argument("--blender", type=Path, required=True)
+        source = parser.add_mutually_exclusive_group(required=True)
+        source.add_argument("archive", type=Path, nargs="?")
+        source.add_argument("--update-lamps", type=Path, metavar="GLTF",
+                            help="Update interior lamp strength in a previously converted Bistro .gltf file.")
+        parser.add_argument("--lamp-strength", type=float, default=64.0,
+                            help="Interior emissive multiplier (1 restores the original intensity).")
+        parser.add_argument("--blender", type=Path)
         parser.add_argument("--scene", choices=["Bistro", "BistroInterior", "BistroExterior", "BistroInterior_Wine"], default="Bistro")
         parser.add_argument("--output", type=Path, default=Path("assets/models/bistro/combined"))
         parser.add_argument("--max-texture-size", type=int, default=1024)
         args = parser.parse_args()
+        if not math.isfinite(args.lamp_strength) or args.lamp_strength < 0:
+            parser.error("Lamp strength must be finite and nonnegative.")
+        if args.update_lamps:
+            gltf = args.update_lamps
+            asset = json.loads(gltf.read_text(encoding="utf-8"))
+            count = set_interior_lamp_strength(asset, args.lamp_strength)
+            if not count:
+                parser.error("No Bistro interior lamp materials found.")
+            with TemporaryDirectory(dir=gltf.parent) as work:
+                updated = Path(work) / gltf.name
+                updated.write_text(json.dumps(asset, separators=(",", ":")), encoding="utf-8")
+                updated.replace(gltf)
+            print(f"Updated {count} interior lamp materials in {gltf} to {args.lamp_strength:g}x.")
+            sys.exit(0)
+        if not args.blender:
+            parser.error("Archive conversion requires --blender.")
         if args.output.exists() or args.max_texture_size < 1:
             parser.error("Specify a new output directory and a positive texture size.")
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        prepare_assets(args.archive.resolve(), args.blender, args.output.resolve(), args.max_texture_size, args.scene)
+        prepare_assets(args.archive.resolve(), args.blender, args.output.resolve(), args.max_texture_size, args.scene,
+                       args.lamp_strength)

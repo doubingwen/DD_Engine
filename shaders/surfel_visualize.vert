@@ -6,6 +6,7 @@
 
 layout(set = 0, binding = 0, std430) readonly buffer Geometry { Surfel surfels[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(push_constant) uniform View { uint showSkyVisibility; };
 
 layout(location = 0) out vec2 localPosition;
 layout(location = 1) out vec3 worldPosition;
@@ -16,8 +17,8 @@ layout(location = 4) flat out vec2 centerPixel;
 void main() {
     // 一个实例对应池中的一个固定 ID。alive 的压紧顺序每帧可能变化，按 ID 画能稳定重叠顺序。
     uint id = uint(gl_InstanceIndex);
-    // 未使用和已回收槽位的 life 都为 0。把它的六个顶点全部移出裁剪空间。
-    if (recycleInfo[id].life == 0u) {
+    // 空槽移出裁剪空间。R 还要跳过本帧刚生成、尚未追踪的圆盘，V 仍可查看它们。
+    if (recycleInfo[id].life == 0u || (showSkyVisibility != 0u && recycleInfo[id].frame == 0u)) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
@@ -41,7 +42,12 @@ void main() {
     vec4 center = vp * vec4(surfel.position, 1.0);
     centerPixel = center.w > 0.0 ? (center.xy / center.w + jitter + 1.0) * 0.5 * viewportSize : vec2(-10.0);
 
-    // 颜色只取决于槽位编号，便于移动相机时辨认同一个圆盘。
+    // R 显示环境可见度，V 保留按槽位编号生成的稳定颜色。
+    if (showSkyVisibility != 0u) {
+        // 只在显示时抬高黑位，确保完全遮挡的圆盘仍能和没有圆盘的黑色空隙区分开。
+        color = vec3(mix(0.02, 1.0, surfel.skyVisibility));
+        return;
+    }
     uint hash = hash32(id);
     vec3 rgb = vec3(hash & 255u, (hash >> 8) & 255u, (hash >> 16) & 255u) / 255.0;
     color = 0.06 + 0.9 * rgb * rgb;

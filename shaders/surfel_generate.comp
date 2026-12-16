@@ -22,10 +22,15 @@ layout(set = 0, binding = 7, std430) readonly buffer Grid {
     CellInfo cells[];
 };
 layout(set = 0, binding = 8, std430) readonly buffer References { uint cellToSurfel[]; };
-layout(set = 0, binding = 9, r32f) uniform writeonly image2D coverageMap;
-//用于生成随机数
+// 主画面启用 GI 时与 B 共用 HDR 反弹光。G 写天空可见度，其余情况输出覆盖度。
+#ifdef DD_SURFEL_BOUNCE
+layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D resultMap;
+#else
+layout(set = 0, binding = 9, r32f) uniform writeonly image2D resultMap;
+#endif
 layout(push_constant) uniform Generation {
-    uint generationFrame;
+    uint generationFrame; // 与像素编号一起生成随机种子。
+    uint gatherLighting;
 };
 
 // 覆盖度是附近圆盘的贡献之和，单个圆盘最多贡献 1。目标越低，同一表面需要的圆盘越少。
@@ -34,9 +39,12 @@ const float targetCoverage = 0.75;
 const float crowdedCoverage = 2.75;
 
 // Fill 已将跨格的圆盘登记到所有候选格子，每个采样点只查自己所在的格子。
-float calculateCoverage(uint index, vec3 position, vec3 normal, out float strongest, out uint strongestID) {
+float calculateCoverage(uint index, vec3 position, vec3 normal, out float strongest, out uint strongestID,
+                        out vec3 gathered) {
     strongest = 0.0;
     strongestID = 0u;
+    vec3 lightSum = vec3(0.0);
+    float totalWeight = 0.0;
     //从格子拿到surfel数据
     CellInfo cell = cells[index];
     float coverage = 0.0;
@@ -53,17 +61,33 @@ float calculateCoverage(uint index, vec3 position, vec3 normal, out float strong
         float contribution = smoothstep(0.0, 1.0, alignment * falloff);
         if (contribution <= 0.0) continue;
         coverage += contribution;
+
+        // 复用覆盖度查询。圆盘越成熟、采样点越贴近它的切平面，权重越大。
+        // 这些额外权重只用于插值，不参与补点和回收。
+        // 通过圆盘获得该采样点的反弹光或天空可见度。
+        if (gatherLighting != 0u) {
+            float ageWeight = smoothstep(0.0, 10.0, float(recycleInfo[id].frame));
+            float height = abs(dot(position - surfel.position, surfel.normal)) / surfel.radius;
+            float planeWeight = 1.0 - smoothstep(0.05, 0.20, height);
+            float weight = contribution * ageWeight * planeWeight;
+#ifdef DD_SURFEL_BOUNCE
+            lightSum += weight * surfel.indirectDiffuse;
+#else
+            lightSum.x += weight * surfel.skyVisibility;
+#endif
+            totalWeight += weight;
+        }
         if (contribution > strongest) {
             strongest = contribution;
             strongestID = id;
         }
         // 圆盘对覆盖度有贡献就算被看到。atomicOr 加上可见标记，同时保留已有的过密标记。
-        // 多个像素可能看到同一个圆盘，只有首次置位的线程写最后可见帧。
-        //与运算，0与1 是1 1与1 还是1
+        // 按位或会保持已经置 1 的位。只有旧值中可见位为 0 的线程写入本帧号。
         uint oldStatus = atomicOr(recycleInfo[id].status, surfelSeen);
-        //如果上一帧状态还是被看见，lastSeenFrame设置为当前帧
         if ((oldStatus & surfelSeen) == 0u) recycleInfo[id].lastSeenFrame = generationFrame;
     }
+    // -1 表示没有可用样本。零值表示有样本，但该处没有收到光。
+    gathered = totalWeight > 0.0 ? lightSum / totalWeight : vec3(-1.0);
     return coverage;
 }
 
@@ -128,7 +152,7 @@ void generateSurfel(vec3 position, vec3 normal) {
     uint id = dead[capacity - 1u - activeIndex];
     // 复用 ID 时，按新位置计算初始半径，不沿用上一个圆盘的半径。
     float radius = calculateSurfelRadius(position, 0.0);
-    surfels[id] = Surfel(position, radius, normal, 0.0);
+    surfels[id] = Surfel(position, radius, normal, 0.0, vec3(0.0));
     // 新圆盘来自可见表面。按成员顺序填写满寿命、0 次更新、已看到、当前生成帧号。
     recycleInfo[id] = SurfelRecycleInfo(surfelMaxLife, 0u, surfelSeen, generationFrame);
     alive[activeIndex] = id;
@@ -145,6 +169,7 @@ void generateSurfel(vec3 position, vec3 normal) {
                      ▼
            calculateCoverage()
            ├── 计算覆盖率
+           ├── 按需插值天空可见度或 RGB 反弹光
            ├── 标记可见圆盘
            └── 记录贡献最大的圆盘
                      │
@@ -173,6 +198,7 @@ void main() {
     vec3 normal = vec3(0.0);
     uint cellIndex = invalidSurfelCell;
     float coverage = 0.0;
+    vec3 gathered = vec3(-1.0);
     float strongest = 0.0; //	单个圆盘的最大贡献值
     uint strongestID = 0u; // 	贡献最大的圆盘 ID
     float depth = inBounds ? texelFetch(cameraDepth, pixel, 0).r : 1.0;
@@ -182,11 +208,14 @@ void main() {
         normal = decodeNormal(texelFetch(worldNormals, pixel, 0).ba);
         cellIndex = surfelGridIndex(surfelGridCell(position, eye.xyz));
         if (cellIndex != invalidSurfelCell)
-            coverage = calculateCoverage(cellIndex, position, normal, strongest, strongestID);
+            coverage = calculateCoverage(cellIndex, position, normal, strongest, strongestID, gathered);
     }
-    if (inBounds) imageStore(coverageMap, samplePixel, vec4(coverage));
+    if (inBounds) {
+        vec3 result = gatherLighting != 0u ? gathered : vec3(coverage);
+        imageStore(resultMap, samplePixel, vec4(result, 1.0));
+    }
 
-    uint pixelIndex = uint(samplePixel.y) * uint(imageSize(coverageMap).x) + uint(samplePixel.x);
+    uint pixelIndex = uint(samplePixel.y) * uint(imageSize(resultMap).x) + uint(samplePixel.x);
     uint seed = pixelIndex ^ hash32(generationFrame);
     bool recycleCandidate;
     bool generateCandidate = selectCandidate(cellIndex != invalidSurfelCell, coverage, seed, strongest, recycleCandidate);

@@ -8,14 +8,15 @@
 
 namespace dd_renderer {
 
-/// 圆盘的世界空间几何。两组各 16 字节，对应 std430 下的 vec3 + float。
+/// 与 surfel.glsl 对齐。几何和天空可见度占前 32 字节，末尾一组保存 RGB 反弹光。
 struct alignas(16) Surfel {
     std::array<float, 3> position{};
     float radius{};
     std::array<float, 3> normal{};
-    float padding{};
+    float skyVisibility{}; // 余弦加权半球中未被场景遮挡的比例，R 和 G 视图共用。
+    std::array<float, 3> indirectDiffuse{}; // 主画面与 B 共用的多跳漫反射（辐照度 / π），尚未乘接收面颜色。
 };
-static_assert(sizeof(Surfel) == 32);
+static_assert(offsetof(Surfel, indirectDiffuse) == 32 && sizeof(Surfel) == 48);
 
 /// 和圆盘共用同一槽位下标，独立记录剩余寿命、已存活帧数和状态位。
 struct SurfelRecycleInfo {

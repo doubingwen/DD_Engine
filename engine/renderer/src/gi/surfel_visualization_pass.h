@@ -12,8 +12,9 @@ namespace dd_renderer {
 struct CameraBindings;
 struct GBuffer;
 class SurfelPool;
+enum class SurfelView;
 
-/// 只读圆盘池和相机深度，将存活圆盘按实际位置、朝向和半径绘制到交换链。
+/// V/R 按圆盘实例绘制，G/B 用全屏三角形显示插值后的可见度或反弹光。
 class SurfelVisualizationPass {
 public:
     SurfelVisualizationPass(VkDevice device, std::uint32_t frameCount);
@@ -22,7 +23,8 @@ public:
     SurfelVisualizationPass& operator=(const SurfelVisualizationPass&) = delete;
 
     void record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView target, VkFormat colorFormat,
-                const GBuffer& gbuffer, const CameraBindings& camera, const SurfelPool& pool);
+                const GBuffer& gbuffer, const CameraBindings& camera, const SurfelPool& pool, SurfelView view,
+                VkImageView gatheredMap = VK_NULL_HANDLE);
 
 private:
     void releaseDescriptors() noexcept;
@@ -30,7 +32,8 @@ private:
     VkDescriptorSetLayout setLayout_{};
     VkDescriptorPool descriptorPool_{};
     std::vector<VkDescriptorSet> sets_;
-    std::unique_ptr<dd_vulkan::GraphicsPipeline> pipeline_;
+    std::unique_ptr<dd_vulkan::GraphicsPipeline> discPipeline_;
+    std::unique_ptr<dd_vulkan::GraphicsPipeline> gatherPipeline_;
 };
 
 } // namespace dd_renderer

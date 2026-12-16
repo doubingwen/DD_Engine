@@ -2,9 +2,10 @@
 
 #include "dd/vulkan/graphics_pipeline.h"
 
-#include <memory>
-#include <vector>
 #include <map>
+#include <memory>
+#include <utility>
+#include <vector>
 
 namespace dd_renderer {
 
@@ -13,7 +14,7 @@ struct CameraBindings;
 struct ShadowMap;
 class Scene;
 
-/// 读取当前帧的 GBuffer 和级联阴影，以一个全屏三角形完成方向光着色。
+/// 读取 GBuffer、级联阴影和可选的 Surfel 光照图，合成直接光与间接漫反射。
 class LightingPass {
 public:
     LightingPass(VkDevice device, std::uint32_t frameCount);
@@ -23,7 +24,7 @@ public:
 
     void record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView target, VkExtent2D extent,
                 VkFormat colorFormat, const GBuffer& gbuffer, const CameraBindings& camera,
-                const ShadowMap& shadow, const Scene& scene);
+                const ShadowMap& shadow, const Scene& scene, VkImageView indirectDiffuse = VK_NULL_HANDLE);
 
 private:
     void releaseDescriptors() noexcept;
@@ -31,7 +32,8 @@ private:
     VkDescriptorSetLayout gbufferLayout_{};
     VkDescriptorPool pool_{};
     std::vector<VkDescriptorSet> sets_;
-    std::map<VkFormat, std::unique_ptr<dd_vulkan::GraphicsPipeline>> pipelines_;
+    // 按目标格式和是否采样间接光区分管线。
+    std::map<std::pair<VkFormat, bool>, std::unique_ptr<dd_vulkan::GraphicsPipeline>> pipelines_;
 };
 
 } // namespace dd_renderer

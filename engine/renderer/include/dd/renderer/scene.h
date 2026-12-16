@@ -34,15 +34,12 @@ public:
     [[nodiscard]] const ModelCamera& activeCamera() const noexcept;
     [[nodiscard]] DirectionalLight& directionalLight() noexcept;
     [[nodiscard]] const DirectionalLight& directionalLight() const noexcept;
-    void setAmbientIntensity(float intensity) noexcept { ambientIntensity_ = intensity; }
-    [[nodiscard]] float ambientIntensity() const noexcept { return ambientIntensity_; }
 
 private:
     std::vector<SceneObject> objects_;
     std::unique_ptr<SurfelPool> surfelPool_;
     ModelCamera camera_;
     DirectionalLight directionalLight_;
-    float ambientIntensity_ = 0.0f;
 };
 
 } // namespace dd_renderer

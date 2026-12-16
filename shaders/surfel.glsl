@@ -1,9 +1,10 @@
-// 与 CPU 端 Surfel 的 32 字节 std430 布局对应。
+// 与 CPU 端 Surfel 的 48 字节 std430 布局对应。
 struct Surfel {
     vec3 position;
     float radius;
     vec3 normal;
-    float padding;
+    float skyVisibility; // [0,1] 的环境可见度。复用槽位时由 Generate 清零。
+    vec3 indirectDiffuse; // 线性 RGB，多次反弹的总和，尚未乘接收面的材质颜色。
 };
 
 // 与 CPU 端 SurfelRecycleInfo 一一对应。Generate 标记，下一帧 Update 读取并清除标记。

@@ -10,6 +10,10 @@ layout(set = 0, binding = 1) uniform texture2D worldNormals;
 layout(set = 0, binding = 2) uniform texture2D roughnessOcclusion;
 layout(set = 0, binding = 3) uniform texture2D emissive;
 layout(set = 0, binding = 4) uniform texture2D cameraDepth;
+#ifdef DD_SURFEL_BOUNCE
+layout(set = 0, binding = 5) uniform texture2D gatheredMap;
+#include "surfel_upsample.glsl"
+#endif
 #include "surface_lighting.glsl"
 
 layout(location = 0) out vec4 outColor;
@@ -32,7 +36,12 @@ void main() {
     vec3 geometricNormal = decodeNormal(normals.ba);
     vec2 surface = texelFetch(roughnessOcclusion, pixel, 0).rg;
     float roughness = max(surface.r, 0.045);
-    float occlusion = surface.g;
-    vec3 lit = shadeSurface(albedo.rgb, roughness, metallic, occlusion, N, geometricNormal, worldPosition, dpdx, dpdy);
-    outColor = vec4(lit + texelFetch(emissive, pixel, 0).rgb, 1.0);
+    vec3 direct = directLighting(albedo.rgb, roughness, metallic, N, geometricNormal, worldPosition, dpdx, dpdy);
+    vec3 indirect = vec3(0.0);
+#ifdef DD_SURFEL_BOUNCE
+    // 圆盘已经保存了辐照度 / π。无样本时不补光，AO 只调节间接漫反射。
+    vec3 bounce = upsampleLighting(pixel, worldPosition, geometricNormal);
+    indirect = max(bounce, vec3(0.0)) * albedo.rgb * (1.0 - metallic) * surface.g;
+#endif
+    outColor = vec4(direct + indirect + texelFetch(emissive, pixel, 0).rgb, 1.0);
 }

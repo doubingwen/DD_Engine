@@ -10,15 +10,14 @@ struct alignas(16) DirectionalLightConstants {
     std::array<float, 3> direction;
     float intensity;
     std::array<float, 3> color;
-    float ambientIntensity;
 };
 static_assert(offsetof(DirectionalLightConstants, intensity) == 12 && offsetof(DirectionalLightConstants, color) == 16);
-static_assert(offsetof(DirectionalLightConstants, ambientIntensity) == 28 && sizeof(DirectionalLightConstants) == 32);
+static_assert(sizeof(DirectionalLightConstants) == 32);
 
 inline constexpr VkPushConstantRange lightRange{VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(Matrix4), sizeof(DirectionalLightConstants)};
 inline void pushDirectionalLight(VkCommandBuffer commands, VkPipelineLayout layout, const Scene& scene) {
     const auto& light = scene.directionalLight();
-    const DirectionalLightConstants constants{light.direction(), light.intensity(), light.color(), scene.ambientIntensity()};
+    const DirectionalLightConstants constants{light.direction(), light.intensity(), light.color()};
     vkCmdPushConstants(commands, layout, lightRange.stageFlags, lightRange.offset, lightRange.size, &constants);
 }
 

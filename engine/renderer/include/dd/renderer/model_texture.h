@@ -53,6 +53,8 @@ public:
 
     VkDescriptorSetLayout layout() const noexcept;
     VkDescriptorSet set() const noexcept { return set_; }
+    /// 依次返回基础色、ORM、自发光的采样描述，供光追复用光栅化所用的贴图和默认图。
+    [[nodiscard]] std::array<VkDescriptorImageInfo, 3> diffuseDescriptors() const noexcept;
 
 private:
     struct SharedResources;
@@ -63,6 +65,7 @@ private:
     std::shared_ptr<SharedResources> shared_;
     dd_vulkan::UploadBuffer materialUniforms_;
     std::array<std::shared_ptr<dd_vulkan::Image>, 4> images_;
+    std::array<VkDescriptorImageInfo, 4> imageInfos_{};
     VkDescriptorSet set_{};
 };
 

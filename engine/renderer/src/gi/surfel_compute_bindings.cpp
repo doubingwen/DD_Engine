@@ -49,16 +49,20 @@ void SurfelComputeBindings::release() noexcept {
 }
 
 VkPipeline SurfelComputeBindings::makePipeline(std::span<const uint32_t> code) const {
+    return createSurfelComputePipeline(device_, layout_, code);
+}
+
+VkPipeline createSurfelComputePipeline(VkDevice device, VkPipelineLayout layout, std::span<const uint32_t> code) {
     const VkShaderModuleCreateInfo moduleInfo{.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = code.size_bytes(), .pCode = code.data()};
     VkShaderModule module{};
-    checkVkResult(vkCreateShaderModule(device_, &moduleInfo, nullptr, &module), "vkCreateShaderModule(surfel)");
+    checkVkResult(vkCreateShaderModule(device, &moduleInfo, nullptr, &module), "vkCreateShaderModule(surfel)");
     const VkComputePipelineCreateInfo info{.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
         .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"}, .layout = layout_};
+                  .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"}, .layout = layout};
     VkPipeline pipeline{};
-    const VkResult result = vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
-    vkDestroyShaderModule(device_, module, nullptr);
+    const VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
+    vkDestroyShaderModule(device, module, nullptr);
     checkVkResult(result, "vkCreateComputePipelines(surfel)");
     return pipeline;
 }

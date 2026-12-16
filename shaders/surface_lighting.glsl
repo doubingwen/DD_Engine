@@ -10,7 +10,6 @@ layout(push_constant, std430) uniform DirectionalLightConstants {
     layout(offset = 64) vec3 direction;
     float intensity;
     vec3 color;
-    float ambientIntensity;
 } light;
 
 const float PI = 3.14159265;
@@ -88,8 +87,8 @@ float shadowVisibility(float viewDepth, vec3 worldPosition, vec3 geometricNormal
     return mix(visibility, nextVisibility, blend);
 }
 
-vec3 shadeSurface(vec3 albedo, float roughness, float metallic, float occlusion,
-                  vec3 N, vec3 geometricNormal, vec3 worldPosition, vec3 dpdx, vec3 dpdy) {
+vec3 directLighting(vec3 albedo, float roughness, float metallic, vec3 N, vec3 geometricNormal,
+                    vec3 worldPosition, vec3 dpdx, vec3 dpdy) {
     vec3 viewDirection = normalize(eye.xyz - worldPosition);
     float viewDepth = -(V * vec4(worldPosition, 1.0)).z;
     vec3 L = -light.direction;
@@ -101,7 +100,5 @@ vec3 shadeSurface(vec3 albedo, float roughness, float metallic, float occlusion,
         direct = directBRDF(albedo, roughness, metallic, N, viewDirection, L)
                * radiance * NoL * shadow;
     }
-    // 室内预览的环境补光，由 ORM.r 调节。
-    vec3 ambient = albedo * occlusion * light.ambientIntensity;
-    return direct + ambient;
+    return direct;
 }

@@ -30,7 +30,7 @@ void initializeDeviceLocalBuffers(const Device& device, std::span<const VkBuffer
             const VkBufferCopy copy{.size = upload.size};
             vkCmdCopyBuffer(commands, upload.source, upload.destination, 1, &copy);
         }
-        // 让后续顶点读取、着色器访问和调试读回都能看到初始化结果。
+        // 同一队列的后续命令都能读到上传结果，包括构建加速结构时读取顶点和索引。
         const VkMemoryBarrier barrier{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
@@ -49,7 +49,13 @@ DeviceLocalBuffer::DeviceLocalBuffer(VkDevice device, VkPhysicalDevice physicalD
     try {
         VkMemoryRequirements requirements{};
         vkGetBufferMemoryRequirements(device_, buffer_, &requirements);
+        // 通过设备地址读取缓冲时，缓冲用途和底层内存都要开启设备地址支持。
+        const VkMemoryAllocateFlagsInfo addressFlags{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+            .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT,
+        };
         const VkMemoryAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .pNext = (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) ? &addressFlags : nullptr,
             .allocationSize = requirements.size, .memoryTypeIndex = deviceLocalMemoryType(physicalDevice, requirements.memoryTypeBits)};
         VkDeviceMemory allocated;
         checkVkResult(vkAllocateMemory(device_, &allocation, nullptr, &allocated), "vkAllocateMemory(device local)");

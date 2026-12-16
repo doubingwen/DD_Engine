@@ -18,8 +18,10 @@ set(model_shaders
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_allocate.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_fill.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_generate.comp"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_ray.comp"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_visualize.vert"
     "${PROJECT_SOURCE_DIR}/shaders/surfel_visualize.frag"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_gather.frag"
     "${PROJECT_SOURCE_DIR}/shaders/lighting.vert"
     "${PROJECT_SOURCE_DIR}/shaders/lighting.frag"
     "${PROJECT_SOURCE_DIR}/shaders/taa.frag"
@@ -54,7 +56,10 @@ foreach(shader IN LISTS model_shaders)
     if(shader_name MATCHES "^surfel_")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel.glsl")
     endif()
-    if(shader_name STREQUAL "surfel_update_prepare.comp")
+    if(shader_name STREQUAL "lighting.frag" OR shader_name STREQUAL "surfel_gather.frag")
+        list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_upsample.glsl")
+    endif()
+    if(shader_name STREQUAL "surfel_update_prepare.comp" OR shader_name STREQUAL "surfel_ray.comp")
         list(APPEND extra_includes "${PROJECT_SOURCE_DIR}/shaders/surfel_grid_config.h")
     elseif(shader_name MATCHES "^surfel_grid_")
         list(APPEND extra_includes ${surfel_grid_includes})
@@ -75,6 +80,22 @@ foreach(shader IN LISTS model_shaders)
         VERBATIM
     )
     list(APPEND model_shader_headers "${shader_header}")
+    # 正常画面和 B 视图共用反弹光。没有可用 GI 时，延迟光照管线无需绑定反弹光图。
+    if(shader_name STREQUAL "surfel_ray.comp" OR shader_name STREQUAL "surfel_generate.comp"
+       OR shader_name STREQUAL "lighting.frag")
+        set(bounce_header "${shader_dir}/${shader_name}.bounce.inc")
+        add_custom_command(
+            OUTPUT "${bounce_header}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${shader_dir}"
+            COMMAND Vulkan::glslc --target-env=vulkan1.3 ${spirv_options} -DDD_SURFEL_BOUNCE=1
+                    -mfmt=num -o "${bounce_header}" "${shader}"
+            DEPENDS Vulkan::glslc "${shader}" ${model_shader_includes} ${extra_includes}
+                    "${PROJECT_SOURCE_DIR}/shaders/surfel_bounce.glsl"
+            COMMENT "Compiling ${shader_name} (diffuse bounce)"
+            VERBATIM
+        )
+        list(APPEND model_shader_headers "${bounce_header}")
+    endif()
 endforeach()
 
 set(renderer_sources
@@ -105,6 +126,10 @@ set(renderer_sources
     src/gi/surfel_update_pass.cpp
     src/gi/surfel_generation_pass.h
     src/gi/surfel_generation_pass.cpp
+    src/gi/surfel_acceleration_structure.h
+    src/gi/surfel_acceleration_structure.cpp
+    src/gi/surfel_ray_pass.h
+    src/gi/surfel_ray_pass.cpp
     src/gi/surfel_visualization_pass.h
     src/gi/surfel_visualization_pass.cpp
     src/gi/surfel_grid_build_pass.h
@@ -142,6 +167,8 @@ add_library(dd_renderer STATIC
     ${model_shader_includes}
     ${surfel_grid_includes}
     "${PROJECT_SOURCE_DIR}/shaders/surfel.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_bounce.glsl"
+    "${PROJECT_SOURCE_DIR}/shaders/surfel_upsample.glsl"
     ${model_shader_headers}
 )
 add_library(dd::renderer ALIAS dd_renderer)

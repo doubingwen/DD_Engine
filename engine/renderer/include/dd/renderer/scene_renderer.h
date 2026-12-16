@@ -5,6 +5,7 @@
 #include "dd/renderer/scene.h"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -14,12 +15,15 @@ class CameraGpuResources;
 class GeometryPass;
 class SurfelGenerationPass;
 class SurfelGridBuildPass;
+class SurfelRayPass;
 class SurfelUpdatePass;
 class SurfelVisualizationPass;
 class LightingPass;
 class TransparentPass;
 class ShadowPass;
 class TAAPass;
+
+enum class SurfelView { Off, Id, SkyVisibility, GatheredSky, DiffuseBounce };
 
 /// Sandbox 主循环通过 SceneRenderer 绘制整个场景。它管理交换链、帧同步和各个渲染 Pass。
 class SceneRenderer {
@@ -35,8 +39,16 @@ public:
     [[nodiscard]] bool draw(VkExtent2D windowExtent);
 
     void setTaaEnabled(bool enabled) noexcept;
+    /// 每条 Surfel 路径的漫反射上限。主画面和 B 视图使用同一设置。
+    static constexpr std::uint32_t maxDiffuseBounces = 3;
+    void setDiffuseBounceCount(std::uint32_t count) noexcept;
+    [[nodiscard]] std::uint32_t diffuseBounceCount() const noexcept { return diffuseBounceCount_; }
     /// 有圆盘池时可切换到圆盘视图。保留正常渲染的 TAA 开关和池中已有的圆盘。
-    void setSurfelVisualizationEnabled(bool enabled) noexcept;
+    void setSurfelView(SurfelView view) noexcept;
+    [[nodiscard]] SurfelView surfelView() const noexcept { return surfelView_; }
+    void setSurfelVisualizationEnabled(bool enabled) noexcept {
+        setSurfelView(enabled ? SurfelView::Id : SurfelView::Off);
+    }
     /// 切镜后调用，使下一帧只采用当前画面。
     void resetTemporalHistory() noexcept;
 
@@ -48,7 +60,7 @@ private:
         VkFence submissionFinished = VK_NULL_HANDLE;
     };
 
-    // 先由 ShadowPass 写阴影深度、GeometryPass 写 GBuffer，再合成延迟光照和前向透明，最后由 TAA 输出到交换链。
+    // 先绘制阴影和 GBuffer，再计算 Surfel 间接光，由延迟光照、前向透明和 TAA 合成主画面。
     void recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
                         VkExtent2D extent, VkFormat colorFormat);
     void releaseFrameResources() noexcept;
@@ -63,6 +75,7 @@ private:
     std::unique_ptr<SurfelUpdatePass> surfelUpdatePass_;
     std::unique_ptr<SurfelGenerationPass> surfelGenerationPass_;
     std::unique_ptr<SurfelGridBuildPass> surfelGridBuildPass_;
+    std::unique_ptr<SurfelRayPass> surfelRayPass_;
     std::unique_ptr<SurfelVisualizationPass> surfelVisualizationPass_;
     std::unique_ptr<LightingPass> lightingPass_;
     std::unique_ptr<TransparentPass> transparentPass_;
@@ -78,7 +91,8 @@ private:
     unsigned jitterIndex_ = 0;
     bool historyValid_ = false;
     bool taaEnabled_ = true;
-    bool surfelViewEnabled_ = false;
+    std::uint32_t diffuseBounceCount_ = maxDiffuseBounces;
+    SurfelView surfelView_ = SurfelView::Off;
 };
 
 } // namespace dd_renderer

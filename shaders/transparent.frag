@@ -32,8 +32,9 @@ void main() {
         N = -N;
     }
 
-    vec3 lit = shadeSurface(albedo.rgb, clamp(orm.g, 0.045, 1.0), orm.b, orm.r,
-                            N, geometricNormal, worldPosition, dpdx, dpdy);
+    // Surfel 图对应玻璃背后的不透明表面，背景中的间接光由 Alpha 混合保留。
+    vec3 lit = directLighting(albedo.rgb, clamp(orm.g, 0.045, 1.0), orm.b,
+                              N, geometricNormal, worldPosition, dpdx, dpdy);
     vec3 emission = texture(emissiveMap, uv).rgb * material.emission.rgb;
     color = vec4(lit + emission, albedo.a);
 }

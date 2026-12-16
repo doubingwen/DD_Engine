@@ -7,6 +7,7 @@
 #include <glm/matrix.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -48,7 +49,12 @@ Material readMaterial(const cgltf_material& source, const std::filesystem::path&
         material.parameters.roughness = pbr.roughness_factor;
         material.parameters.metallic = pbr.metallic_factor;
     }
-    std::copy_n(source.emissive_factor, 3, material.parameters.emission.begin());
+    // 在加载时合并 KHR_materials_emissive_strength。GBuffer、透明绘制和 Surfel 命中表共用这份线性 RGB。
+    const float strength = source.has_emissive_strength ? source.emissive_strength.emissive_strength : 1.0f;
+    if (!std::isfinite(strength) || strength < 0.0f)
+        throw std::runtime_error("Invalid glTF emissiveStrength");
+    for (std::size_t channel = 0; channel < 3; ++channel)
+        material.parameters.emission[channel] = source.emissive_factor[channel] * strength;
     if (source.occlusion_texture.texture && (!pbr.metallic_roughness_texture.texture ||
         source.occlusion_texture.texture->image != pbr.metallic_roughness_texture.texture->image))
         throw std::runtime_error("Separate glTF occlusion textures are not supported");

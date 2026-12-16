@@ -1,0 +1,100 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#ifdef DD_SURFEL_BOUNCE
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
+
+#include "surfel.glsl"
+#include "surfel_grid_config.h"
+
+// 一个线程负责一个活跃圆盘。用稳定的 id 存历史，用活跃表下标分配工作。
+layout(local_size_x = surfelGridGroupSize) in;
+layout(set = 0, binding = 0, std430) readonly buffer Count { uint aliveCount; };
+layout(set = 0, binding = 1, std430) readonly buffer Active { uint alive[]; };
+layout(set = 0, binding = 2, std430) buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 4) uniform accelerationStructureEXT scene;
+layout(push_constant) uniform Sampling {
+    uint traceFrame;
+    uint bounceCount; // 每条漫反射路径最多访问多少个表面，阴影射线不计入。
+    layout(offset = 16) vec3 lightDirection;
+    float lightIntensity;
+    vec3 lightColor;
+};
+
+// 将半球采样的局部 +Z 对齐到圆盘法线，后续反弹则对齐到交点法线。
+mat3 hemisphereBasis(vec3 N) {
+    vec3 axis = abs(N.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
+    vec3 T = normalize(cross(axis, N));
+    return mat3(T, cross(N, T), N);
+}
+
+// 在单位圆上均匀采样，再投影到法线半球。得到的方向概率密度为 cos(theta) / PI。
+vec3 sampleCosineHemisphere(float u, float v) {
+    float r = sqrt(u);
+    float phi = 6.28318530718 * v;
+    return vec3(r * cos(phi), r * sin(phi), sqrt(1.0 - u));
+}
+
+#ifdef DD_SURFEL_BOUNCE
+#include "surfel_bounce.glsl"
+#else
+bool reachesSky(vec3 origin, vec3 direction) {
+    rayQueryEXT ray;
+    // 只关心是否被挡住，找到第一个不透明交点就可以终止。
+    rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+                          0xff, origin, 0.0001, direction, 1.0e6);
+    while (rayQueryProceedEXT(ray)) {}
+    return rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT;
+}
+#endif
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= aliveCount) return;
+    uint id = alive[index];
+    Surfel surfel = surfels[id];
+    vec3 N = normalize(surfel.normal);
+    mat3 localToWorld = hemisphereBasis(N);
+
+    // 沿法线稍微抬高起点，降低深度重建误差带来的自相交。
+    vec3 origin = surfel.position + N * clamp(0.01 * surfel.radius, 0.001, 0.01);
+    const uint raysPerSurfel = 4u;
+#ifdef DD_SURFEL_BOUNCE
+    // 主画面与 B 视图用 R2 序列让少量射线更均匀地覆盖半球。每 64 帧换一次随机起点。
+    uint seed = hash32(id) ^ hash32(traceFrame / 64u + 0x9e3779b9u);
+    vec2 shift = vec2(random01(seed), random01(seed + 1u));
+#else
+    uint seed = hash32(id) ^ hash32(traceFrame + 0x9e3779b9u);
+#endif
+    vec3 sum = vec3(0.0);
+    for (uint i = 0u; i < raysPerSurfel; ++i) {
+#ifdef DD_SURFEL_BOUNCE
+        uint sampleIndex = (traceFrame % 64u) * raysPerSurfel + i;
+        vec2 uv = fract(shift + float(sampleIndex) * vec2(0.754877666, 0.569840291));
+        vec3 direction = localToWorld * sampleCosineHemisphere(uv.x, uv.y);
+        uint pathSeed = seed ^ hash32(sampleIndex + 1u);
+        sum += traceDiffusePath(origin, direction, pathSeed);
+#else
+        float u = random01(seed + 2u * i);
+        float v = random01(seed + 2u * i + 1u);
+        vec3 direction = localToWorld * sampleCosineHemisphere(u, v);
+        if (reachesSky(origin, direction)) sum.x += 1.0;
+#endif
+    }
+
+    // Ray 在 Generate 之前。新圆盘第一次追踪时已经过一次 Update，此时历史样本数应为 0。
+    uint age = recycleInfo[id].frame;
+    uint history = min(min(age > 0u ? age - 1u : 0u, traceFrame), 63u);
+    float weight = 1.0 / float(history + 1u);
+#ifdef DD_SURFEL_BOUNCE
+    // 按 cos(theta)/π 采样，平均入射辐亮度就是接收点的辐照度 / π。
+    vec3 indirect = sum / float(raysPerSurfel);
+    surfels[id].indirectDiffuse = mix(surfel.indirectDiffuse, indirect, weight);
+#else
+    float visibility = sum.x / float(raysPerSurfel);
+    surfels[id].skyVisibility = mix(surfel.skyVisibility, visibility, weight);
+#endif
+}

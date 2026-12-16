@@ -6,7 +6,9 @@
 #include <vector>
 
 namespace dd_renderer {
-//SurfelGridBuildPass , SurfelUpdatePass用的bingdingset一样
+/// 用已创建的管线布局和嵌入的 SPIR-V 创建计算管线。调用方负责销毁管线。
+VkPipeline createSurfelComputePipeline(VkDevice device, VkPipelineLayout layout, std::span<const uint32_t> code);
+
 /// 更新和建表共用。set 0 依次绑定存储缓冲，set 1 使用当前帧的相机。
 class SurfelComputeBindings {
 public:

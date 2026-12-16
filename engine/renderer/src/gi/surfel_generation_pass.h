@@ -12,7 +12,10 @@ struct GBuffer;
 struct SurfelGrid;
 class SurfelPool;
 
-/// 查询已有圆盘的覆盖度，每个工作组在覆盖度最低的可见表面尝试补一个圆盘。
+// 主画面和 B 视图都需要 DiffuseBounce，显示模式由调用方决定。
+enum class SurfelOutput { Coverage, SkyVisibility, DiffuseBounce };
+
+/// 在同一次网格遍历中计算覆盖度和可选的光照插值，每个工作组尝试补一个圆盘。
 class SurfelGenerationPass {
 public:
     SurfelGenerationPass(VkDevice device, VkPhysicalDevice physicalDevice, VkDescriptorSetLayout cameraLayout,
@@ -21,9 +24,10 @@ public:
     SurfelGenerationPass(const SurfelGenerationPass&) = delete;
     SurfelGenerationPass& operator=(const SurfelGenerationPass&) = delete;
 
-    /// 返回当前帧槽的半分辨率 R32F 覆盖度图，布局为 GENERAL。
+    /// 返回半分辨率图，布局为 GENERAL。反弹光用 RGBA16F，其余用 R32F，缺光照样本记为 -1。
     const dd_vulkan::Image& record(VkCommandBuffer commands, std::size_t frameIndex, const GBuffer& gbuffer,
-                                   VkDescriptorSet cameraSet, const SurfelPool& pool, const SurfelGrid& grid);
+                                   VkDescriptorSet cameraSet, const SurfelPool& pool, const SurfelGrid& grid,
+                                   SurfelOutput output);
 
 private:
     void release() noexcept;
@@ -33,9 +37,14 @@ private:
     VkDescriptorPool descriptorPool_{};
     VkPipelineLayout pipelineLayout_{};
     VkPipeline pipeline_{};
+    VkPipeline bouncePipeline_{};
     std::uint32_t generationFrame_ = 0; // 每次生成递增，独立于循环使用的帧槽编号。
     std::vector<VkDescriptorSet> sets_;
-    std::vector<std::unique_ptr<dd_vulkan::Image>> coverageMaps_;
+    struct ResultMap {
+        std::unique_ptr<dd_vulkan::Image> image;
+        VkFormat format{};
+    };
+    std::vector<ResultMap> resultMaps_;
 };
 
 } // namespace dd_renderer

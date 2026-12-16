@@ -37,9 +37,9 @@ void transitionMipLevels(VkCommandBuffer cmd, VkImage image, std::uint32_t first
     vkCmdPipelineBarrier2(cmd, &dep);
 }
 
-void recordPixelCopy(VkCommandBuffer cmd, VkBuffer staging, const dd_vulkan::Image& image) {
+void recordPixelCopy(VkCommandBuffer cmd, VkBuffer staging, const dd_vulkan::Image& image,
+                     VkPipelineStageFlags2 samplingStages) {
     constexpr auto transfer = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    constexpr auto shader = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     transitionMipLevels(cmd, image.handle(), 0, image.mipLevels(),
                         VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_PIPELINE_STAGE_2_NONE, 0, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
@@ -71,11 +71,11 @@ void recordPixelCopy(VkCommandBuffer cmd, VkBuffer staging, const dd_vulkan::Ima
         transitionMipLevels(cmd, image.handle(), 0, last,
                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                             transfer, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                            shader, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                            samplingStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
     transitionMipLevels(cmd, image.handle(), last, 1,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, shader, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                        transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, samplingStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 }
 
 // 材质 set 0。基础色和自发光使用同一张 sRGB 默认白图。
@@ -117,8 +117,11 @@ struct ModelTexture::TextureUploadBatch {
 void ModelTexture::TextureUploadBatch::submit() {
     if (pending.empty()) return;
     const auto recordTextureCopies = [this](VkCommandBuffer commands) {
+        // 光栅化在片段阶段采样，Ray Query 在计算阶段采样同一套纹理。
+        VkPipelineStageFlags2 samplingStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        if (device.supportsRayQuery()) samplingStages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         for (const auto& copy : pending) {
-            recordPixelCopy(commands, copy.staging->handle(), *copy.image);
+            recordPixelCopy(commands, copy.staging->handle(), *copy.image, samplingStages);
         }
     };
     device.submitUploadAndWait(recordTextureCopies);
@@ -268,7 +271,6 @@ ModelTexture::ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice phy
 
 void ModelTexture::initializeDescriptors(TextureUploadBatch& uploads, const Material& material) {
     const TextureSource* sources[] = {&material.diffuse, &material.normal, &material.orm, &material.emissive};
-    std::array<VkDescriptorImageInfo, imageSlots.size()> imageInfos{};
     std::array<VkWriteDescriptorSet, imageSlots.size() + 1> writes{};
     for (std::size_t i = 0; i < imageSlots.size(); ++i) {
         const auto& slot = imageSlots[i];
@@ -280,8 +282,8 @@ void ModelTexture::initializeDescriptors(TextureUploadBatch& uploads, const Mate
             constexpr std::array<stbi_uc, 4> normal{128, 128, 255, 255};
             image = uploads.loadImage(source, slot.format, slot.fallback == flatNormal ? normal : white);
         }
-        imageInfos[i] = {.sampler = shared_->sampler, .imageView = image->view(),
-                         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        imageInfos_[i] = {.sampler = shared_->sampler, .imageView = image->view(),
+                          .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     }
 
     const VkDescriptorSetAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
@@ -289,7 +291,7 @@ void ModelTexture::initializeDescriptors(TextureUploadBatch& uploads, const Mate
     dd_vulkan::checkVkResult(vkAllocateDescriptorSets(shared_->device, &allocation, &set_), "vkAllocateDescriptorSets(material)");
     for (std::size_t i = 0; i < imageSlots.size(); ++i) {
         writes[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set_, .dstBinding = imageSlots[i].binding,
-            .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &imageInfos[i]};
+            .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &imageInfos_[i]};
     }
     const VkDescriptorBufferInfo uniformInfo{materialUniforms_.handle(), 0, sizeof(material.parameters)};
     writes.back() = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set_, .dstBinding = uniformBinding,
@@ -300,5 +302,10 @@ void ModelTexture::initializeDescriptors(TextureUploadBatch& uploads, const Mate
 ModelTexture::~ModelTexture() = default;
 
 VkDescriptorSetLayout ModelTexture::layout() const noexcept { return shared_->layout; }
+
+std::array<VkDescriptorImageInfo, 3> ModelTexture::diffuseDescriptors() const noexcept {
+    // 跳过法线贴图。自发光在图像数组中是第 3 号槽，对应光栅化的 binding 4。
+    return {imageInfos_[0], imageInfos_[2], imageInfos_[3]};
+}
 
 } // namespace dd_renderer
