@@ -1,0 +1,96 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "camera.glsl"
+#include "surfel_grid.glsl"
+#include "surfel.glsl"
+#include "surfel_msme.glsl"
+#include "surfel_depth.glsl"
+
+layout(local_size_x = surfelGridGroupSize) in;
+layout(set = 0, binding = 0, std430) readonly buffer Count { uint aliveCount; };
+layout(set = 0, binding = 1, std430) readonly buffer Active { uint alive[]; };
+layout(set = 0, binding = 2, std430) buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Results { SurfelRayResult results[]; };
+layout(set = 0, binding = 4, std430) readonly buffer Grid {
+    uint referenceCount;
+    uint overflowCellCount;
+    CellInfo cells[];
+};
+layout(set = 0, binding = 5, std430) readonly buffer References { uint cellToSurfel[]; };
+layout(set = 0, binding = 6, std430) readonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 7) uniform sampler2D depthAtlas;
+layout(push_constant) uniform Integration {
+    uint sharingEnabled;
+    uint traceFrame;
+};
+
+// 两个圆盘越近、朝向越一致、越贴近彼此的切平面，共享权重越大。
+float neighborWeight(vec3 position, vec3 normal, float radius, uint neighborID) {
+    vec3 delta = surfels[neighborID].position - position;
+    // Fill 按各自半径登记跨格引用。只有两个圆心相互覆盖时才共享，避免跨格时漏掉邻居。
+    float range = min(radius, surfels[neighborID].radius);
+    float dist2 = dot(delta, delta);
+    if (dist2 >= range * range) return 0.0;
+
+    vec3 neighborNormal = surfels[neighborID].normal;
+    float alignment = smoothstep(0.8, 1.0, dot(normal, neighborNormal));
+    // 限制两个方向的离面高度，减少墙角、桌面上下层之间的串光。
+    float height = max(abs(dot(delta, normal)), abs(dot(delta, neighborNormal)));
+    float plane = 1.0 - smoothstep(0.05, 0.20, height / range);
+    float falloff = 1.0 - smoothstep(0.0, 1.0, dist2 / (range * range));
+    float weight = alignment * plane * falloff;
+    if (weight <= 0.0) return 0.0;
+    // delta 指向邻盘，检查遮挡时要从邻盘朝本盘查询。
+    return weight * surfelVisibility(depthAtlas, neighborID, neighborNormal, -delta);
+}
+
+// 参考 W298/SurfelGI 的方差驱动共享。邻盘只提供上帧滤波后的光照，所有工作组读同一份快照。
+vec3 shareIrradiance(uint id, SurfelRayResult target) {
+    const float varianceSensitivity = 40.0;
+    // 重置或复用 ID 后，旧方差也已失效。新盘继承的光照由 MSME 单独处理。
+    if (target.history == 0u) return target.diffuse;
+    float strength = clamp(length(surfels[id].msmeHistory.variance) * varianceSensitivity, 0.0, 1.0);
+    if (strength == 0.0) return target.diffuse;
+
+    vec3 position = surfels[id].position;
+    vec3 normal = surfels[id].normal;
+    float radius = surfels[id].radius;
+    uint cellIndex = surfelGridIndex(surfelGridCell(position, eye.xyz));
+    if (cellIndex == invalidSurfelCell) return target.diffuse;
+
+    // 保留本盘当前样本。即使方差很大，邻域平均中仍有这一次新观测。
+    vec3 sum = target.diffuse;
+    float weightSum = 1.0;
+    CellInfo cell = cells[cellIndex];
+    for (uint i = 0u; i < cell.count; ++i) {
+        uint neighborID = cellToSurfel[cell.offset + i];
+        // 休眠盘只供反弹缓存查询。刚分配的邻盘还没有上一帧的滤波结果。
+        if (neighborID == id || (recycleInfo[neighborID].status & surfelSleeping) != 0u) continue;
+        if (results[neighborID].history == 0u) continue;
+        float weight = neighborWeight(position, normal, radius, neighborID);
+        if (weight <= 0.0) continue;
+        sum += weight * results[neighborID].previousDiffuse;
+        weightSum += weight;
+    }
+    return mix(target.diffuse, sum / weightSum, strength);
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= aliveCount) return;
+    uint id = alive[index];
+    SurfelRayResult target = results[id];
+    vec3 mean = surfels[id].indirectDiffuse;
+    // Update 给上帧看到的圆盘续满寿命。其余圆盘继续追踪和更新历史，省去邻域遍历。
+    vec3 current = target.diffuse;
+    if (sharingEnabled != 0u && recycleInfo[id].life == surfelMaxLife) {
+        current = shareIrradiance(id, target);
+        // 新圆盘第一次追踪时，继承的光照和本帧样本各占一半。
+        // 光照历史重置后不再沿用旧的继承值。
+        bool inherited = (recycleInfo[id].status & surfelInherited) != 0u;
+        if (inherited && traceFrame != 0u)
+            current = mix(mean, current, 0.5);
+    }
+    surfels[id].indirectDiffuse = updateMsme(current, mean, target.history, surfels[id].msmeHistory);
+}

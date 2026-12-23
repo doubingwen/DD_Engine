@@ -2,12 +2,15 @@
 #include "surfel_compute_bindings.h"
 
 #include "dd/renderer/scene.h"
+#include "dd/renderer/scene_ray_tracing.h"
 #include "dd/vulkan/check_result.h"
 #include "dd/vulkan/upload_buffer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <glm/geometric.hpp>
 #include <glm/matrix.hpp>
 #include <span>
 #include <stdexcept>
@@ -68,15 +71,25 @@ struct Build {
     }
 };
 
+using Geometry = SurfelAccelerationStructure::Geometry;
+using EmissiveTriangle = SurfelAccelerationStructure::EmissiveTriangle;
+
+struct EmissivePart {
+    std::uint32_t partIndex;
+    std::span<const Model::EmissiveTriangle> triangles;
+};
+
 Build modelTriangles(VkDevice device, const Model& model, const VkPhysicalDeviceAccelerationStructurePropertiesKHR& limits,
-                     std::vector<SurfelAccelerationStructure::Geometry>& geometries) {
+                     std::vector<Geometry>& geometries, std::vector<EmissivePart>& emitters) {
     Build build;
     if (!model.vertexCount()) return build;
     if (model.vertexCount() - 1 > UINT32_MAX) throw std::length_error("Too many vertices for surfel BLAS");
     const auto vertices = bufferAddress(device, model.vertexBuffer()) + offsetof(ModelVertex, position);
     const auto indices = bufferAddress(device, model.indexBuffer());
     uint64_t triangleCount = 0;
-    for (const auto& part : model.primitives()) {
+    const auto parts = model.primitives();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto& part = parts[i];
         const auto alpha = model.material(part.materialIndex).alphaMode;
         if (part.indexCount < 3 || alpha == AlphaMode::Blend) continue;
         triangleCount += part.indexCount / 3;
@@ -96,9 +109,81 @@ Build modelTriangles(VkDevice device, const Model& model, const VkPhysicalDevice
             .flags = flags});
         build.ranges.push_back({.primitiveCount = part.indexCount / 3});
         // 跳过 BLEND 后，射线返回的 geometryIndex 只对应实际放入 BLAS 的部件。
+        const auto lights = model.emissiveTriangles(i);
+        if (!lights.empty()) emitters.push_back({static_cast<std::uint32_t>(geometries.size()), lights});
         geometries.push_back({vertices, triangles.indexData.deviceAddress, &model, part.materialIndex});
     }
     return build;
+}
+
+// 每个实例在不同位置发光。保持 A/B/C 顺序不变，方便着色器用同一组重心坐标插值 UV。
+void appendEmitters(const SceneObject& object, std::span<const EmissivePart> emitters, std::span<Geometry> geometries,
+                    std::vector<EmissiveTriangle>& table) {
+    if (emitters.empty()) return;
+    const glm::mat3 linear{object.modelMatrix};
+    const auto normalMatrix = glm::transpose(glm::inverse(linear));
+    const bool mirrored = glm::determinant(linear) < 0.0f;
+    for (const auto& part : emitters) {
+        if (part.partIndex >= 0x80000000u || part.triangles.size() > UINT32_MAX - table.size())
+            throw std::length_error("Too many emissive triangles for surfel sampling");
+        auto& geometry = geometries[part.partIndex];
+        if (geometry.firstEmitter == UINT32_MAX) geometry.firstEmitter = static_cast<std::uint32_t>(table.size());
+        const float sides = object.model->material(geometry.materialIndex).doubleSided ? 2.0f : 1.0f;
+        for (std::uint32_t i = 0; i < part.triangles.size(); ++i) {
+            const auto& source = part.triangles[i];
+            const glm::vec3 a{object.modelMatrix * glm::vec4{source.a, 1}};
+            const glm::vec3 b{object.modelMatrix * glm::vec4{source.b, 1}};
+            const glm::vec3 c{object.modelMatrix * glm::vec4{source.c, 1}};
+            // 取重心处的顶点法线与 traceSurface 对齐。无法线时由实例是否镜像决定是否反转绕序。
+            const glm::vec3 normal = normalMatrix * source.normal;
+            const float alignment = glm::dot(glm::cross(b - a, c - a), normal);
+            const bool flip = glm::dot(normal, normal) > 1e-10f && alignment != 0 ? alignment < 0 : mirrored;
+            const auto index = part.partIndex | (flip ? 0x80000000u : 0u);
+            // areaPdf 暂存单位面积的权重。所有实例登记后再除以总权重。
+            table.push_back({a, sides * source.luminance, b, index, c, i});
+        }
+    }
+}
+
+// 一次构建别名表。每个槽先以相同概率抽中，再由 aliasProbability 决定保留自身还是改用 aliasIndex。
+void buildEmitterAliasTable(std::vector<EmissiveTriangle>& table, std::span<Geometry> geometries) {
+    if (table.empty()) return;
+    std::vector<double> weights;
+    weights.reserve(table.size());
+    double total = 0;
+    for (auto& triangle : table) {
+        const float area = 0.5f * glm::length(glm::cross(triangle.b - triangle.a, triangle.c - triangle.a));
+        // 退化三角形保留槽位，保证 firstEmitter + primitiveIndex 可以反查。
+        const double weight = static_cast<double>(area) * triangle.areaPdf;
+        if (!(weight > 0) || !std::isfinite(weight)) triangle.areaPdf = 0;
+        weights.push_back(triangle.areaPdf > 0 ? weight : 0);
+        total += weights.back();
+    }
+    if (total == 0) {
+        table.clear();
+        for (auto& geometry : geometries) geometry.firstEmitter = UINT32_MAX;
+        return;
+    }
+    std::vector<std::uint32_t> small, large;
+    for (std::uint32_t i = 0; i < table.size(); ++i) {
+        auto& triangle = table[i];
+        // 选面概率为面积 × 亮度 × 面数 / 总权重。面内均匀采样抵消了面积项。
+        triangle.areaPdf = static_cast<float>(triangle.areaPdf / total);
+        triangle.aliasProbability = 1;
+        triangle.aliasIndex = i;
+        weights[i] *= static_cast<double>(table.size()) / total;
+        (weights[i] < 1 ? small : large).push_back(i);
+    }
+    while (!small.empty() && !large.empty()) {
+        const auto low = small.back();
+        const auto high = large.back();
+        small.pop_back();
+        large.pop_back();
+        table[low].aliasProbability = static_cast<float>(weights[low]);
+        table[low].aliasIndex = high;
+        weights[high] -= 1 - weights[low];
+        (weights[high] < 1 ? small : large).push_back(high);
+    }
 }
 
 } // namespace
@@ -122,7 +207,7 @@ struct SurfelAccelerationStructure::Structure {
 };
 
 SurfelAccelerationStructure::SurfelAccelerationStructure(const dd_vulkan::Device& device,
-    VkPhysicalDevice physicalDevice, const Scene& scene) : objects_(scene.objects().begin(), scene.objects().end()) {
+    VkPhysicalDevice physicalDevice, const Scene& scene) {
     const BuildContext context{device.handle(), physicalDevice};
     VkPhysicalDeviceAccelerationStructurePropertiesKHR limits{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
@@ -133,12 +218,13 @@ SurfelAccelerationStructure::SurfelAccelerationStructure(const dd_vulkan::Device
     struct ModelBlas {
         VkDeviceAddress address{};
         uint32_t firstGeometry{};
+        std::vector<EmissivePart> emitters;
     };
     std::unordered_map<const Model*, ModelBlas> addresses;
     std::vector<Build> builds;
     std::vector<VkAccelerationStructureInstanceKHR> instances;
     VkDeviceSize scratchSize = 0;
-    for (const auto& object : objects_) {
+    for (const auto& object : scene.objects()) {
         // Vulkan 要求实例变换的线性部分可逆。略过缩放到零的模型。
         if (glm::determinant(glm::mat3(object.modelMatrix)) == 0.0f) continue;
         auto [entry, firstUse] = addresses.try_emplace(object.model.get());
@@ -146,7 +232,7 @@ SurfelAccelerationStructure::SurfelAccelerationStructure(const dd_vulkan::Device
         if (firstUse) {
             if (geometries_.size() > 0xffffffu) throw std::length_error("Surfel geometry offset exceeds 24 bits");
             modelBlas.firstGeometry = static_cast<uint32_t>(geometries_.size());
-            Build triangles = modelTriangles(context.device, *object.model, limits, geometries_);
+            Build triangles = modelTriangles(context.device, *object.model, limits, geometries_, modelBlas.emitters);
             if (triangles.geometries.empty()) continue;
             auto& build = builds.emplace_back(std::move(triangles));
             const auto sizes = build.measure(context, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
@@ -169,8 +255,10 @@ SurfelAccelerationStructure::SurfelAccelerationStructure(const dd_vulkan::Device
         instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         instance.accelerationStructureReference = modelBlas.address;
         instances.push_back(instance);
+        appendEmitters(object, modelBlas.emitters, geometries_, emissiveTriangles_);
     }
     if (instances.empty()) return;
+    buildEmitterAliasTable(emissiveTriangles_, geometries_);
 
     const auto bytes = std::as_bytes(std::span{instances});
     dd_vulkan::UploadBuffer staging(context.device, physicalDevice, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, bytes);
@@ -210,7 +298,9 @@ SurfelAccelerationStructure::SurfelAccelerationStructure(const dd_vulkan::Device
             if (build.info.type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
                 surfelBarrier(commands, stage, write, stage, read | write);
         }
-        surfelBarrier(commands, stage, write, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, read);
+        // Surfel 反弹和主画面局部光阴影共享同一份 TLAS。
+        surfelBarrier(commands, stage, write,
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, read);
     };
     device.submitUploadAndWait(recordBuilds);
 }
@@ -221,13 +311,26 @@ VkAccelerationStructureKHR SurfelAccelerationStructure::handle() const noexcept 
     return topLevel_ ? topLevel_->handle : VK_NULL_HANDLE;
 }
 
-bool SurfelAccelerationStructure::matches(const Scene& scene) const noexcept {
-    const auto current = scene.objects();
-    if (current.size() != objects_.size()) return false;
-    for (std::size_t i = 0; i < current.size(); ++i) {
-        if (current[i].model != objects_[i].model || current[i].modelMatrix != objects_[i].modelMatrix) return false;
+SceneRayTracing::SceneRayTracing(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice,
+                               const Scene& scene)
+    : device_(device), physicalDevice_(physicalDevice), scene_(scene) {}
+
+SceneRayTracing::~SceneRayTracing() = default;
+
+const SurfelAccelerationStructure& SceneRayTracing::acceleration() {
+    // 局部光和 GI 可以在同一帧分别请求，版本一致时无需重复遍历场景。
+    if (acceleration_ && revision_ == scene_.geometryRevision()) return *acceleration_;
+    if (acceleration_) {
+        dd_vulkan::checkVkResult(vkDeviceWaitIdle(device_.handle()), "vkDeviceWaitIdle(rebuild scene)");
+        acceleration_.reset();
     }
-    return true;
+    acceleration_ = std::make_unique<SurfelAccelerationStructure>(device_, physicalDevice_, scene_);
+    revision_ = scene_.geometryRevision();
+    return *acceleration_;
+}
+
+VkAccelerationStructureKHR SceneRayTracing::tlas() {
+    return device_.supportsRayQuery() ? acceleration().handle() : VK_NULL_HANDLE;
 }
 
 } // namespace dd_renderer

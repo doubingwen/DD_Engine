@@ -1,0 +1,23 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "camera.glsl"
+#include "surfel_grid.glsl"
+#include "surfel.glsl"
+#include "surfel_spawn.glsl"
+
+layout(local_size_x = surfelGridGroupSize) in;
+layout(set = 0, binding = 5, std430) readonly buffer Requests {
+    SleepingRequestHeader header;
+    SleepingRequest requests[];
+};
+
+void main() {
+    uint slot = gl_GlobalInvocationID.x;
+    if (slot >= header.requestCount) return;
+
+    // 生成时还没有被相机看到。下一帧进入空间网格并开始追踪，不能读取旧 ID 的历史。
+    vec3 position = requests[slot].position;
+    SurfelRecycleInfo info = SurfelRecycleInfo(sleepingMaxLife, 0u, surfelSleeping, 0u, 0u);
+    spawnSurfel(position, requests[slot].normal, sleepingSurfelRadius(position), vec3(0.0), info);
+}

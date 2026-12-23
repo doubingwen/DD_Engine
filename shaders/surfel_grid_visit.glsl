@@ -67,14 +67,14 @@ void visitActiveSurfel() {
     uint id = alive[activeIndex];
     if (id >= surfels.length()) return;
     //获取当前surfel 的数据
-    Surfel surfel = surfels[id];
-    if (!(surfel.radius > 0.0) || isinf(surfel.radius)) return;
+    float radius = surfels[id].radius;
+    if (!(radius > 0.0) || isinf(radius)) return;
     // 圆盘中心和相机位置都存世界坐标。相机移动后重新计算 p，保留圆盘原有的世界位置。
-    vec3 p = surfel.position - eye.xyz;
+    vec3 p = surfels[id].position - eye.xyz;
     // 同一个圆盘可能跨过中心区边界或多个外区的交界，因此中心区和六个面都要检查。
-    visitInnerCells(p, surfel.radius, id);
+    visitInnerCells(p, radius, id);
     for (int axis = 0; axis < 3; ++axis) {
-        visitOuterFace(p, surfel.radius, id, axis, 1);
-        visitOuterFace(p, surfel.radius, id, axis, -1);
+        visitOuterFace(p, radius, id, axis, 1);
+        visitOuterFace(p, radius, id, axis, -1);
     }
 }

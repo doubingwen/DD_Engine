@@ -4,32 +4,35 @@
 #ifdef DD_SURFEL_BOUNCE
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_nonuniform_qualifier : require
+layout(buffer_reference) buffer EmitterTable;
 #endif
 
 #include "surfel.glsl"
 #include "surfel_grid_config.h"
+#include "surfel_depth.glsl"
 
-// 一个线程负责一个活跃圆盘。用稳定的 id 存历史，用活跃表下标分配工作。
+// 从活跃列表读取稳定的圆盘 ID，用同一个 ID 查询采样数和历史光照。
 layout(local_size_x = surfelGridGroupSize) in;
 layout(set = 0, binding = 0, std430) readonly buffer Count { uint aliveCount; };
 layout(set = 0, binding = 1, std430) readonly buffer Active { uint alive[]; };
 layout(set = 0, binding = 2, std430) buffer Geometry { Surfel surfels[]; };
-layout(set = 0, binding = 3, std430) readonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 3, std430) buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
 layout(set = 0, binding = 4) uniform accelerationStructureEXT scene;
 layout(push_constant) uniform Sampling {
     uint traceFrame;
-    uint bounceCount; // 每条漫反射路径最多访问多少个表面，阴影射线不计入。
+    uint maxStep; // 本帧实际追踪的漫反射射线段上限，阴影射线不计入。
+    uint cacheEnabled;
+    uint rayStep; // 之前由轮盘赌决定是否查缓存，达到后每次命中都尝试查缓存。
     layout(offset = 16) vec3 lightDirection;
     float lightIntensity;
     vec3 lightColor;
+    uint rouletteEnabled;
+    float environmentIntensity;
+#ifdef DD_SURFEL_BOUNCE
+    uint emitterCount;
+    EmitterTable emitters; // 自发光灯面的设备地址。没有灯面时不解引用。
+#endif
 };
-
-// 将半球采样的局部 +Z 对齐到圆盘法线，后续反弹则对齐到交点法线。
-mat3 hemisphereBasis(vec3 N) {
-    vec3 axis = abs(N.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
-    vec3 T = normalize(cross(axis, N));
-    return mat3(T, cross(N, T), N);
-}
 
 // 在单位圆上均匀采样，再投影到法线半球。得到的方向概率密度为 cos(theta) / PI。
 vec3 sampleCosineHemisphere(float u, float v) {
@@ -38,8 +41,220 @@ vec3 sampleCosineHemisphere(float u, float v) {
     return vec3(r * cos(phi), r * sin(phi), sqrt(1.0 - u));
 }
 
+// Ray 在 Generate 之前。新圆盘第一次追踪时已经过一次 Update。
+uint historyLength(uint id) {
+    uint age = recycleInfo[id].frame;
+    return min(age > 0u ? age - 1u : 0u, traceFrame);
+}
+
+// 沿法线稍微抬高起点，降低深度重建误差带来的自相交。
+vec3 rayOrigin(uint id, vec3 normal) {
+    return surfels[id].position + normal * clamp(0.01 * surfels[id].radius, 0.001, 0.01);
+}
+
 #ifdef DD_SURFEL_BOUNCE
+#define ENVIRONMENT_SET 2
+#include "environment.glsl"
+#define LIGHTING_SET 2
+#include "local_lights.glsl"
+#include "surfel_ray_budget.h"
+// 轮盘赌失败不等于路径结束。失败后可能命中缓存，也可能回到实际追踪。
+struct RayStats {
+    uint cacheHits;
+    uint rouletteFailures;
+    uint rouletteFallbacks;
+    uint tracedSegments;
+};
+#ifdef DD_SURFEL_CACHE
+#include "surfel_bounce_cache.glsl"
+layout(set = 0, binding = 12, std430) writeonly buffer Statistics { RayStats rayStats[]; };
+#else
+layout(set = 0, binding = 9, rgba16f) uniform image2D depthAtlas;
+#endif
+layout(set = 0, binding = 7, std430) readonly buffer RayBudget { uint pathCount[]; } rayBudget;
+layout(set = 0, binding = 8, std430) writeonly buffer Results { SurfelRayResult results[]; };
+
+// 每条路径独占一个临时槽，记录它落在哪个方向格以及第一次命中的距离。
+struct DepthSample {
+    uint texel;
+    float distance;
+#ifdef DD_SURFEL_GUIDING
+    float weight;
+#endif
+};
+const uint surfelsPerGroup = surfelGridGroupSize / surfelRayTeamSize;
+shared DepthSample depthSamples[surfelsPerGroup * maxPathsPerSurfel];
+#ifdef DD_SURFEL_GUIDING
+#include "surfel_guiding.glsl"
+#endif
 #include "surfel_bounce.glsl"
+
+void traceSample(uint id, uint sequence, uint sampleSlot, uint rayCount, uint history, inout PathLight light) {
+    // 每 256 个样本换一次随机偏移，同一帧也可能跨过这个边界。
+    uint sampleIndex = sequence % 256u;
+    uint seed = hash32(id) ^ hash32(sequence / 256u + 0x9e3779b9u);
+    vec2 shift = vec2(random01(seed), random01(seed + 1u));
+#ifdef DD_SURFEL_GUIDING
+    // 分布由之前的样本学得。每帧重新平移本帧的 R2 点，避免与训练用的随机偏移相关。
+    if (rayCount >= guideMinRays && history != 0u) {
+        uint frameSeed = hash32(id) ^ hash32(traceFrame + 0x85ebca6bu);
+        shift = vec2(random01(frameSeed), random01(frameSeed + 1u));
+    }
+#endif
+    vec2 uv = fract(shift + float(sampleIndex) * vec2(0.754877666, 0.569840291));
+    DepthSample depth;
+    float weight = 1.0;
+    float guideScale = 0.0;
+#ifdef DD_SURFEL_GUIDING
+    weight = guideSample(rayCount, history, uv, guideScale);
+    depth.weight = weight;
+#endif
+    vec3 N = normalize(surfels[id].normal);
+    vec3 localDir = sampleCosineHemisphere(uv.x, uv.y);
+    ivec2 texel = depthCell(localDir) - 1;
+    depth.texel = uint(texel.y * surfelDepthInterior + texel.x);
+    vec3 direction = hemisphereBasis(N) * localDir;
+    vec3 origin = rayOrigin(id, N);
+    uint pathSeed = seed ^ hash32(sampleIndex + 1u);
+    // 主动抽取灯面和半球采样是两次独立抽样。只有半球路径参与方向深度、引导和引导 PDF 补偿。
+    light.total += sampleEmitter(origin, N, N, pathSeed, guideScale);
+    float directionPdf = localDir.z / (pi * weight);
+    vec3 radiance = traceDiffusePath(id, origin, direction, directionPdf, pathSeed, depth.distance, light.stats);
+    depthSamples[sampleSlot] = depth;
+#ifdef DD_SURFEL_GUIDING
+    storeGuideSample(sampleSlot, uv, radiance);
+#endif
+    light.total += radiance * weight;
+}
+
+void storeDepthPixel(ivec2 pixel, vec4 value) {
+#ifdef DD_SURFEL_CACHE
+    imageStore(depthAtlas, ivec3(pixel, int(traceFrame % 2u)), value);
+#else
+    imageStore(depthAtlas, pixel, value);
+#endif
+}
+
+// 边缘格子的线程同时写保护边和角点，直接复用刚算出的值，避免跨线程读回。
+void storeDepthWithBorder(ivec2 pixel, ivec2 cell, vec4 value) {
+    storeDepthPixel(pixel, value);
+    int dx = cell.x == 1 ? -1 : (cell.x == surfelDepthInterior ? 1 : 0);
+    int dy = cell.y == 1 ? -1 : (cell.y == surfelDepthInterior ? 1 : 0);
+    if (dx != 0) storeDepthPixel(pixel + ivec2(dx, 0), value);
+    if (dy != 0) storeDepthPixel(pixel + ivec2(0, dy), value);
+    if (dx != 0 && dy != 0) storeDepthPixel(pixel + ivec2(dx, dy), value);
+}
+
+// 每盘 8 个线程分摊 25 个格子。一个格子只有一个写入者，合并落入它的所有路径。
+void updateSurfelDepth(uint id, uint lane, uint sampleBase, uint rayCount, bool reset) {
+    ivec2 origin = depthTileOrigin(id, imageSize(depthAtlas).x);
+    float radius = surfels[id].radius;
+    const uint side = uint(surfelDepthInterior);
+    for (uint cell = lane; cell < side * side; cell += surfelRayTeamSize) {
+        ivec2 tileCell = 1 + ivec2(cell % side, cell / side);
+        ivec2 pixel = origin + tileCell;
+        // RG 保存 E[d]、E[d²]，B 是有效样本权重，A 是记录距离的上限，距离单位为世界长度。
+#ifdef DD_SURFEL_CACHE
+        int layer = int(traceFrame % 2u);
+        ivec3 readPixel = ivec3(pixel, 1 - layer);
+#else
+        ivec2 readPixel = pixel;
+#endif
+        vec4 old = reset ? vec4(0.0) : imageLoad(depthAtlas, readPixel);
+        // 给半径变化留出余量。半径增大到超过上限时，旧的未命中距离不能当作遮挡物。
+        bool restart = reset || radius > old.w || radius < 0.5 * old.w;
+        float limit = restart ? 1.25 * radius : old.w;
+        vec2 sum = vec2(0.0);
+        float count = 0.0;
+        for (uint i = 0u; i < rayCount; ++i) {
+            DepthSample s = depthSamples[sampleBase + i];
+            if (s.texel != cell) continue;
+            float d = min(s.distance, limit);
+            float sampleWeight = 1.0;
+#ifdef DD_SURFEL_GUIDING
+            // 同一深度格内的方向采样概率也会变化，修正一阶、二阶矩的权重，保留真实距离。
+            sampleWeight = s.weight;
+#endif
+            sum += vec2(d, d * d) * sampleWeight;
+            count += sampleWeight;
+        }
+        // 轮换图层时，没采到的方向也要把上一层的历史带到本层。
+        if (count == 0.0 && !restart) {
+#ifdef DD_SURFEL_CACHE
+            storeDepthWithBorder(pixel, tileCell, old);
+#endif
+            continue;
+        }
+        float previousWeight = restart ? 0.0 : old.z;
+        float weight = previousWeight + count;
+        vec2 moments = weight > 0.0 ? (old.xy * previousWeight + sum) / weight : vec2(limit, limit * limit);
+        storeDepthWithBorder(pixel, tileCell, vec4(moments, min(weight, 32.0), limit));
+    }
+}
+
+// 64 个线程分为 8 组，每组合作处理一个圆盘。每个线程存一份路径之和。
+shared PathLight pathLight[surfelGridGroupSize];
+
+void main() {
+    uint firstIndex = gl_WorkGroupID.x * surfelsPerGroup;
+    if (firstIndex >= aliveCount) return; // 只有整个工作组都没有圆盘时，才可以提前退出。
+
+    uint local = gl_LocalInvocationIndex;
+    // 每 8 个相邻线程使用同一个活跃列表下标，在盘内分别处理不同路径。
+    uint index = firstIndex + local / surfelRayTeamSize;
+    uint lane = local % surfelRayTeamSize;
+    uint sampleBase = (local / surfelRayTeamSize) * maxPathsPerSurfel;
+    uint id = 0u;
+    uint raysPerSurfel = 0u;
+    uint history = 0u;
+    uint sampleStartIndex = 0u; // 当前圆盘本帧在 R2 采样序列中的起始下标。
+    PathLight light = PathLight(vec3(0.0), RayStats(0u, 0u, 0u, 0u));
+    if (index < aliveCount) {
+        id = alive[index];
+        raysPerSurfel = rayBudget.pathCount[id];
+        history = historyLength(id);
+    }
+#ifdef DD_SURFEL_GUIDING
+    prepareGuide(id, lane, raysPerSurfel, history);
+    barrier(); // 包括尾组内没有分到圆盘的线程。
+#endif
+    if (lane < raysPerSurfel) {
+        // 首次按帧号错开 R2 序列起点，之后按每盘实际采样数推进。
+        sampleStartIndex = history == 0u ? 4u * traceFrame : surfels[id].nextDiffuseSample;
+        // 例如分到 64 条时，线程 0 追踪 0、8、…、56，线程 7 追踪 7、15、…、63。
+        for (uint i = lane; i < raysPerSurfel; i += surfelRayTeamSize)
+            traceSample(id, sampleStartIndex + i, sampleBase + i, raysPerSurfel, history, light);
+    }
+    // 未分到路径和尾组越界的线程写零，也必须参加同步。同步后才允许更新游标。
+    pathLight[local] = light;
+    memoryBarrierBuffer();
+    barrier();
+    if (raysPerSurfel == 0u) return;
+    // 哪怕本盘只分到 1 条路径，也需要全部 8 个线程负责各自的方向格。
+#ifdef DD_SURFEL_GUIDING
+    // 8 个线程都已读完旧分布。每格只有一个写入者，下一帧再用新分布。
+    updateGuide(id, lane, sampleBase, raysPerSurfel, history == 0u);
+#endif
+    updateSurfelDepth(id, lane, sampleBase, raysPerSurfel, history == 0u);
+    if (lane != 0u) return;
+
+    // 每盘只有第 0 个线程求平均并推进 R2 序号。邻盘共享和 MSME 由 Integrate 统一处理。
+    PathLight sum = pathLight[local];
+    for (uint i = 1u; i < min(raysPerSurfel, uint(surfelRayTeamSize)); ++i) {
+        sum.total += pathLight[local + i].total;
+        sum.stats.cacheHits += pathLight[local + i].stats.cacheHits;
+        sum.stats.rouletteFailures += pathLight[local + i].stats.rouletteFailures;
+        sum.stats.rouletteFallbacks += pathLight[local + i].stats.rouletteFallbacks;
+        sum.stats.tracedSegments += pathLight[local + i].stats.tracedSegments;
+    }
+#ifdef DD_SURFEL_CACHE
+    rayStats[id] = sum.stats;
+#endif
+    surfels[id].nextDiffuseSample = sampleStartIndex + raysPerSurfel;
+    // 在 Integrate 更新任何圆盘之前保存上一帧的长期均值。新 ID 和重置后的首帧没有有效历史。
+    vec3 previousDiffuse = history > 0u ? surfels[id].indirectDiffuse : vec3(0.0);
+    results[id] = SurfelRayResult(sum.total / float(raysPerSurfel), history, previousDiffuse, 0.0);
+}
 #else
 bool reachesSky(vec3 origin, vec3 direction) {
     rayQueryEXT ray;
@@ -49,52 +264,25 @@ bool reachesSky(vec3 origin, vec3 direction) {
     while (rayQueryProceedEXT(ray)) {}
     return rayQueryGetIntersectionTypeEXT(ray, true) == gl_RayQueryCommittedIntersectionNoneEXT;
 }
-#endif
 
 void main() {
     uint index = gl_GlobalInvocationID.x;
     if (index >= aliveCount) return;
     uint id = alive[index];
-    Surfel surfel = surfels[id];
-    vec3 N = normalize(surfel.normal);
+    vec3 N = normalize(surfels[id].normal);
     mat3 localToWorld = hemisphereBasis(N);
-
-    // 沿法线稍微抬高起点，降低深度重建误差带来的自相交。
-    vec3 origin = surfel.position + N * clamp(0.01 * surfel.radius, 0.001, 0.01);
+    vec3 origin = rayOrigin(id, N);
     const uint raysPerSurfel = 4u;
-#ifdef DD_SURFEL_BOUNCE
-    // 主画面与 B 视图用 R2 序列让少量射线更均匀地覆盖半球。每 64 帧换一次随机起点。
-    uint seed = hash32(id) ^ hash32(traceFrame / 64u + 0x9e3779b9u);
-    vec2 shift = vec2(random01(seed), random01(seed + 1u));
-#else
     uint seed = hash32(id) ^ hash32(traceFrame + 0x9e3779b9u);
-#endif
-    vec3 sum = vec3(0.0);
+    float misses = 0.0;
     for (uint i = 0u; i < raysPerSurfel; ++i) {
-#ifdef DD_SURFEL_BOUNCE
-        uint sampleIndex = (traceFrame % 64u) * raysPerSurfel + i;
-        vec2 uv = fract(shift + float(sampleIndex) * vec2(0.754877666, 0.569840291));
-        vec3 direction = localToWorld * sampleCosineHemisphere(uv.x, uv.y);
-        uint pathSeed = seed ^ hash32(sampleIndex + 1u);
-        sum += traceDiffusePath(origin, direction, pathSeed);
-#else
         float u = random01(seed + 2u * i);
         float v = random01(seed + 2u * i + 1u);
         vec3 direction = localToWorld * sampleCosineHemisphere(u, v);
-        if (reachesSky(origin, direction)) sum.x += 1.0;
-#endif
+        if (reachesSky(origin, direction)) misses += 1.0;
     }
-
-    // Ray 在 Generate 之前。新圆盘第一次追踪时已经过一次 Update，此时历史样本数应为 0。
-    uint age = recycleInfo[id].frame;
-    uint history = min(min(age > 0u ? age - 1u : 0u, traceFrame), 63u);
-    float weight = 1.0 / float(history + 1u);
-#ifdef DD_SURFEL_BOUNCE
-    // 按 cos(theta)/π 采样，平均入射辐亮度就是接收点的辐照度 / π。
-    vec3 indirect = sum / float(raysPerSurfel);
-    surfels[id].indirectDiffuse = mix(surfel.indirectDiffuse, indirect, weight);
-#else
-    float visibility = sum.x / float(raysPerSurfel);
-    surfels[id].skyVisibility = mix(surfel.skyVisibility, visibility, weight);
-#endif
+    float weight = 1.0 / float(min(historyLength(id), 63u) + 1u);
+    float visibility = misses / float(raysPerSurfel);
+    surfels[id].skyVisibility = mix(surfels[id].skyVisibility, visibility, weight);
 }
+#endif

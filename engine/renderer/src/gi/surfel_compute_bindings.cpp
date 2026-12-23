@@ -7,32 +7,37 @@ namespace dd_renderer {
 using dd_vulkan::checkVkResult;
 
 SurfelComputeBindings::SurfelComputeBindings(VkDevice device, VkPhysicalDevice physicalDevice,
-    VkDescriptorSetLayout cameraLayout, uint32_t frameCount, uint32_t bindingCount)
-    : device_(device), sets_(frameCount), buffers_(bindingCount), writes_(bindingCount) {
+    VkDescriptorSetLayout cameraLayout, uint32_t frameCount, uint32_t bufferCount, uint32_t pushConstantBytes,
+    bool hasSampledImage)
+    : device_(device), sets_(frameCount), buffers_(bufferCount), writes_(bufferCount + (hasSampledImage ? 1u : 0u)) {
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physicalDevice, &properties);
-    if (properties.limits.maxPerStageDescriptorStorageBuffers < bindingCount ||
-        properties.limits.maxDescriptorSetStorageBuffers < bindingCount)
+    if (properties.limits.maxPerStageDescriptorStorageBuffers < bufferCount ||
+        properties.limits.maxDescriptorSetStorageBuffers < bufferCount)
         throw std::runtime_error("Not enough storage buffer bindings for surfel compute");
     try {
-        std::vector<VkDescriptorSetLayoutBinding> bindings(bindingCount);
+        std::vector<VkDescriptorSetLayoutBinding> bindings(writes_.size());
         for (uint32_t i = 0; i < bindings.size(); ++i)
             bindings[i] = {.binding = i, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                 .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+        if (hasSampledImage) bindings.back().descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         const VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            .bindingCount = bindingCount, .pBindings = bindings.data()};
+            .bindingCount = static_cast<uint32_t>(bindings.size()), .pBindings = bindings.data()};
         checkVkResult(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout_), "vkCreateDescriptorSetLayout(surfel)");
-        const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bindingCount * frameCount};
+        const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, bufferCount * frameCount},
+                                              {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, frameCount}};
         const VkDescriptorPoolCreateInfo poolInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            .maxSets = frameCount, .poolSizeCount = 1, .pPoolSizes = &size};
+            .maxSets = frameCount, .poolSizeCount = hasSampledImage ? 2u : 1u, .pPoolSizes = sizes};
         checkVkResult(vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool_), "vkCreateDescriptorPool(surfel)");
         const std::vector<VkDescriptorSetLayout> frameLayouts(frameCount, setLayout_);
         const VkDescriptorSetAllocateInfo alloc{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .descriptorPool = descriptorPool_, .descriptorSetCount = frameCount, .pSetLayouts = frameLayouts.data()};
         checkVkResult(vkAllocateDescriptorSets(device, &alloc, sets_.data()), "vkAllocateDescriptorSets(surfel)");
         const VkDescriptorSetLayout layouts[] = {setLayout_, cameraLayout};
+        const VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, pushConstantBytes};
         const VkPipelineLayoutCreateInfo info{.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            .setLayoutCount = 2, .pSetLayouts = layouts};
+            .setLayoutCount = 2, .pSetLayouts = layouts, .pushConstantRangeCount = pushConstantBytes ? 1u : 0u,
+            .pPushConstantRanges = pushConstantBytes ? &range : nullptr};
         checkVkResult(vkCreatePipelineLayout(device, &info, nullptr, &layout_), "vkCreatePipelineLayout(surfel)");
     } catch (...) {
         release();
@@ -68,13 +73,19 @@ VkPipeline createSurfelComputePipeline(VkDevice device, VkPipelineLayout layout,
 }
 
 void SurfelComputeBindings::bind(VkCommandBuffer commands, std::size_t frameIndex, VkDescriptorSet cameraSet,
-                                  std::span<const VkBuffer> handles) {
-    if (handles.size() != buffers_.size()) throw std::logic_error("Wrong surfel buffer count");
+                                  std::span<const VkBuffer> handles, const VkDescriptorImageInfo* sampledImage) {
+    if (handles.size() != buffers_.size() || handles.size() + (sampledImage ? 1u : 0u) != writes_.size())
+        throw std::logic_error("Wrong surfel compute bindings");
     const VkDescriptorSet set = sets_.at(frameIndex);
     for (uint32_t i = 0; i < buffers_.size(); ++i) {
         buffers_[i] = {handles[i], 0, VK_WHOLE_SIZE};
         writes_[i] = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
             .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &buffers_[i]};
+    }
+    if (sampledImage) {
+        writes_.back() = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set,
+            .dstBinding = static_cast<uint32_t>(buffers_.size()), .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = sampledImage};
     }
     vkUpdateDescriptorSets(device_, static_cast<uint32_t>(writes_.size()), writes_.data(), 0, nullptr);
     const VkDescriptorSet sets[] = {set, cameraSet};

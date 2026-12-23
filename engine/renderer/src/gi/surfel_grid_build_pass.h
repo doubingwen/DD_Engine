@@ -24,6 +24,8 @@ public:
     SurfelGridBuildPass& operator=(const SurfelGridBuildPass&) = delete;
 
     SurfelGrid record(VkCommandBuffer commands, std::size_t frameIndex, VkDescriptorSet cameraSet, const SurfelPool& pool);
+    // 网格每帧重建内容，两个缓冲的句柄在创建时就已确定，Ray 可以提前绑定。
+    [[nodiscard]] SurfelGrid grid() const noexcept { return {cellInfo.handle(), cellToSurfel.handle()}; }
 
     /// 前两个 uint 分别是有效引用总数和容量不足跳过的格子数，随后每格保存 {offset, count}。
     const dd_vulkan::DeviceLocalBuffer cellInfo;

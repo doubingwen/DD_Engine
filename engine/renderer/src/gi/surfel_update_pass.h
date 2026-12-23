@@ -5,6 +5,8 @@
 
 namespace dd_renderer {
 class SurfelPool;
+// 与 surfel_update.comp 的 sleepingMode 对应。V 视图暂停休眠盘的衰减和唤醒。
+enum class SleepingMode : uint32_t { Disabled, Active, Inspect, Invalidate };
 /*
           上一帧 Generate
                  │
@@ -23,7 +25,7 @@ class SurfelPool;
          ├── 读取生命周期
          ├── 更新剩余寿命
          ├── 判断是否回收
-         └── 清空状态标记
+         └── 清除可见和过密标记，首次更新保留继承标记
                  │
    ┌──────┴──────┐
    ▼                          ▼
@@ -40,7 +42,8 @@ public:
     SurfelUpdatePass(const SurfelUpdatePass&) = delete;
     SurfelUpdatePass& operator=(const SurfelUpdatePass&) = delete;
 
-    void record(VkCommandBuffer commands, std::size_t frameIndex, VkDescriptorSet cameraSet, const SurfelPool& pool);
+    void record(VkCommandBuffer commands, std::size_t frameIndex, VkDescriptorSet cameraSet,
+                const SurfelPool& pool, SleepingMode sleepingMode);
 
 private:
     VkDevice device_;

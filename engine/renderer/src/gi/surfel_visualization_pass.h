@@ -10,7 +10,7 @@
 namespace dd_renderer {
 
 struct CameraBindings;
-struct GBuffer;
+struct SurfaceBindings;
 class SurfelPool;
 enum class SurfelView;
 
@@ -23,7 +23,7 @@ public:
     SurfelVisualizationPass& operator=(const SurfelVisualizationPass&) = delete;
 
     void record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView target, VkFormat colorFormat,
-                const GBuffer& gbuffer, const CameraBindings& camera, const SurfelPool& pool, SurfelView view,
+                const SurfaceBindings& surface, const CameraBindings& camera, const SurfelPool& pool, SurfelView view,
                 VkImageView gatheredMap = VK_NULL_HANDLE);
 
 private:

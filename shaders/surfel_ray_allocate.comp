@@ -1,0 +1,36 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "surfel.glsl"
+#include "surfel_grid_config.h"
+#include "surfel_ray_budget.h"
+
+layout(local_size_x = surfelGridGroupSize) in;
+layout(set = 0, binding = 0, std430) readonly buffer Count { uint aliveCount; };
+layout(set = 0, binding = 1, std430) readonly buffer Active { uint alive[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Geometry { Surfel surfels[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
+layout(set = 0, binding = 7, std430) writeonly buffer RayBudget { uint pathCount[]; } rayBudget;
+layout(push_constant) uniform Sampling { uint traceFrame; };
+
+// 与 W298 的 Surfel Update 一致。普通盘和休眠盘各自从上限的 1/4 起步，
+// 方差越大，分配的主路径越多。新盘和重置后的第一帧没有可用的方差。
+uint allocatePathCount(uint id) {
+    SurfelRecycleInfo info = recycleInfo[id];
+    bool sleeping = (info.status & surfelSleeping) != 0u;
+    uint upper = sleeping ? maxPathsPerSleepingSurfel : maxPathsPerSurfel;
+    uint lower = upper / 4u;
+    if (traceFrame == 0u || info.frame <= 1u) return lower;
+
+    const float varianceSensitivity = 40.0;
+    vec3 variance = surfels[id].msmeHistory.variance;
+    float demand = clamp(length(variance) * varianceSensitivity, 0.0, 1.0);
+    return uint(mix(float(lower), float(upper), demand));
+}
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= aliveCount) return;
+    uint id = alive[index];
+    // 每个活跃 ID 由一个线程覆盖写入。15 万个盘全都分到 64 条时达到 960 万条。
+    rayBudget.pathCount[id] = allocatePathCount(id);
+}

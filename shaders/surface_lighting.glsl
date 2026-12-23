@@ -1,3 +1,21 @@
+#define LIGHTING_SET 3
+#include "local_lights.glsl"
+#ifdef DD_LOCAL_SHADOWS
+layout(set = LIGHTING_SET, binding = 2) uniform accelerationStructureEXT shadowScene;
+
+// 复用场景 TLAS，玻璃没有写入此结构。主画面的快速遮挡查询把 MASK 三角形视为实心。
+bool localLightBlocked(uint index, vec3 origin) {
+    vec3 direction;
+    float tMax;
+    if (!localShadowSegment(index, origin, direction, tMax)) return false;
+    rayQueryEXT ray;
+    rayQueryInitializeEXT(ray, shadowScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+                          0xff, origin, 0.0001, direction, tMax);
+    while (rayQueryProceedEXT(ray)) {}
+    return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+}
+#endif
+
 layout(set = 2, binding = 0) uniform texture2DArray shadowDepth;
 layout(set = 2, binding = 1, std140, column_major) uniform ShadowCascades {
     mat4 lightVP[4];
@@ -10,6 +28,7 @@ layout(push_constant, std430) uniform DirectionalLightConstants {
     layout(offset = 64) vec3 direction;
     float intensity;
     vec3 color;
+    float environmentIntensity;
 } light;
 
 const float PI = 3.14159265;
@@ -94,11 +113,23 @@ vec3 directLighting(vec3 albedo, float roughness, float metallic, vec3 N, vec3 g
     vec3 L = -light.direction;
     float NoL = max(dot(N, L), 0.0);
     vec3 direct = vec3(0.0);
-    if (NoL > 0.0 && dot(N, viewDirection) > 0.0) {
+    if (dot(N, viewDirection) <= 0.0) return direct;
+    if (NoL > 0.0 && light.intensity > 0.0) {
         vec3 radiance = light.color * light.intensity;
         float shadow = shadowVisibility(viewDepth, worldPosition, geometricNormal, L, dpdx, dpdy);
         direct = directBRDF(albedo, roughness, metallic, N, viewDirection, L)
                * radiance * NoL * shadow;
+    }
+    // 主画面逐灯求和。只有 Surfel 反弹才抽一盏灯，避免把选灯噪声引入直接光。
+    for (uint i = 0u; i < localLightCount; ++i) {
+        vec3 radiance;
+        if (!evaluateLocalLight(i, worldPosition, L, radiance)) continue;
+        NoL = dot(N, L);
+        if (NoL <= 0.0 || dot(geometricNormal, L) <= 0.0) continue;
+#ifdef DD_LOCAL_SHADOWS
+        if (localLightBlocked(i, worldPosition + geometricNormal * 0.001)) continue;
+#endif
+        direct += directBRDF(albedo, roughness, metallic, N, viewDirection, L) * radiance * NoL;
     }
     return direct;
 }

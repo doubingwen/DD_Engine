@@ -4,6 +4,7 @@
 
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_HDR
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
@@ -18,65 +19,6 @@
 
 namespace dd_renderer {
 namespace {
-
-void transitionMipLevels(VkCommandBuffer cmd, VkImage image, std::uint32_t first, std::uint32_t count,
-                         VkImageLayout oldLayout, VkImageLayout newLayout,
-                         VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
-                         VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
-    const VkImageMemoryBarrier2 barrier{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
-        .srcStageMask = srcStage, .srcAccessMask = srcAccess,
-        .dstStageMask = dstStage, .dstAccessMask = dstAccess,
-        .oldLayout = oldLayout, .newLayout = newLayout,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = image, .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .baseMipLevel = first,
-                                            .levelCount = count, .layerCount = 1},
-    };
-    const VkDependencyInfo dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-                               .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier};
-    vkCmdPipelineBarrier2(cmd, &dep);
-}
-
-void recordPixelCopy(VkCommandBuffer cmd, VkBuffer staging, const dd_vulkan::Image& image,
-                     VkPipelineStageFlags2 samplingStages) {
-    constexpr auto transfer = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-    transitionMipLevels(cmd, image.handle(), 0, image.mipLevels(),
-                        VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        VK_PIPELINE_STAGE_2_NONE, 0, transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    const VkBufferImageCopy copy{
-        .imageSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1},
-        .imageExtent = {image.extent().width, image.extent().height, 1},
-    };
-    vkCmdCopyBufferToImage(cmd, staging, image.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-    VkOffset3D srcSize{static_cast<int32_t>(image.extent().width), static_cast<int32_t>(image.extent().height), 1};
-    for (std::uint32_t level = 1; level < image.mipLevels(); ++level) {
-        // 上一层已经写好，现在作为 blit 源生成下一层。
-        transitionMipLevels(cmd, image.handle(), level - 1, 1,
-                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                            transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, transfer, VK_ACCESS_2_TRANSFER_READ_BIT);
-        const VkOffset3D dstSize{std::max(1, srcSize.x / 2), std::max(1, srcSize.y / 2), 1};
-        const VkImageBlit blit{
-            .srcSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = level - 1, .layerCount = 1},
-            .srcOffsets = {{}, srcSize},
-            .dstSubresource = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .mipLevel = level, .layerCount = 1},
-            .dstOffsets = {{}, dstSize},
-        };
-        vkCmdBlitImage(cmd, image.handle(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                       image.handle(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
-        srcSize = dstSize;
-    }
-    // 前面的层已转为 SRC，最后一层仍在 DST；分别过渡到着色器采样布局。
-    const auto last = image.mipLevels() - 1;
-    if (last > 0) {
-        transitionMipLevels(cmd, image.handle(), 0, last,
-                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                            transfer, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                            samplingStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    }
-    transitionMipLevels(cmd, image.handle(), last, 1,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        transfer, VK_ACCESS_2_TRANSFER_WRITE_BIT, samplingStages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-}
 
 // 材质 set 0。基础色和自发光使用同一张 sRGB 默认白图。
 enum DefaultImage : std::size_t { whiteSrgb, flatNormal, whiteLinear, defaultImageCount };
@@ -100,6 +42,8 @@ constexpr std::uint32_t uniformBinding = 3;
 struct ModelTexture::TextureUploadBatch {
     const dd_vulkan::Device& device;
     VkPhysicalDevice physicalDevice;
+    std::span<const Material> materials;
+    std::span<EmissiveTexels> emissiveTexels;
 
     struct Copy {
         std::unique_ptr<dd_vulkan::UploadBuffer> staging;
@@ -121,7 +65,7 @@ void ModelTexture::TextureUploadBatch::submit() {
         VkPipelineStageFlags2 samplingStages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         if (device.supportsRayQuery()) samplingStages |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         for (const auto& copy : pending) {
-            recordPixelCopy(commands, copy.staging->handle(), *copy.image, samplingStages);
+            copy.image->recordPixelCopy(commands, copy.staging->handle(), samplingStages);
         }
     };
     device.submitUploadAndWait(recordTextureCopies);
@@ -138,17 +82,23 @@ std::shared_ptr<dd_vulkan::Image> ModelTexture::TextureUploadBatch::loadImage(
         if (found != fileImages.end()) return found->second;
     }
     int width = 1, height = 1;
-    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(nullptr, stbi_image_free);
+    std::shared_ptr<stbi_uc> pixels;
     if (source.encoded) {
         if (source.encoded->size() > std::numeric_limits<int>::max())
             throw std::runtime_error("Embedded image exceeds decoder limits");
         pixels.reset(stbi_load_from_memory(source.encoded->data(), static_cast<int>(source.encoded->size()),
-                                           &width, &height, nullptr, STBI_rgb_alpha));
+                                           &width, &height, nullptr, STBI_rgb_alpha), stbi_image_free);
     } else if (!source.path.empty()) {
-        pixels.reset(stbi_load(source.path.string().c_str(), &width, &height, nullptr, STBI_rgb_alpha));
+        pixels.reset(stbi_load(source.path.string().c_str(), &width, &height, nullptr, STBI_rgb_alpha), stbi_image_free);
     }
     if ((source.encoded || !source.path.empty()) && !pixels)
         throw std::runtime_error("Could not decode texture: " + source.path.string());
+    // 同一文件可能先作为基础色上传，后续材质直接复用缓存。首次解码时一起保留所需像素。
+    if (pixels && format == VK_FORMAT_R8G8B8A8_SRGB) {
+        for (std::size_t i = 0; i < emissiveTexels.size(); ++i) {
+            if (materials[i].emissive == source) emissiveTexels[i] = {pixels, width, height};
+        }
+    }
     const VkExtent2D extent{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
     const auto levels = std::bit_width(std::max(extent.width, extent.height));
     VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -237,12 +187,15 @@ struct ModelTexture::SharedResources {
 };
 
 std::vector<std::shared_ptr<ModelTexture>> ModelTexture::createForModel(
-    const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, std::span<const Material> materials) {
+    const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, std::span<const Material> materials,
+    std::span<EmissiveTexels> emissiveTexels) {
+    if (!emissiveTexels.empty() && emissiveTexels.size() != materials.size())
+        throw std::invalid_argument("Expected one emissive texture slot per material");
     std::vector<std::shared_ptr<ModelTexture>> textures;
     if (materials.empty()) return textures;
     textures.reserve(materials.size());
     auto shared = std::make_shared<SharedResources>(device, materials.size());
-    TextureUploadBatch uploads{device, physicalDevice};
+    TextureUploadBatch uploads{device, physicalDevice, materials, emissiveTexels};
     for (auto it = materials.begin(); it != materials.end(); ++it) {
         const auto existing = std::find(materials.begin(), it, *it);
         if (existing == it) {

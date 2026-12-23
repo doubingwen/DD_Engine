@@ -44,9 +44,16 @@ struct Material {
 /// 持有单份材质的纹理、参数和描述集，同一模型的材质共享采样器、布局和默认图。
 class ModelTexture {
 public:
+    /// 建模时复用已经解码的自发光像素，算完三角形权重即可释放。
+    struct EmissiveTexels {
+        std::shared_ptr<const std::uint8_t> rgba;
+        int width{};
+        int height{};
+    };
     ModelTexture(const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, const Material& material);
     static std::vector<std::shared_ptr<ModelTexture>> createForModel(
-        const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, std::span<const Material> materials);
+        const dd_vulkan::Device& device, VkPhysicalDevice physicalDevice, std::span<const Material> materials,
+        std::span<EmissiveTexels> emissiveTexels = {});
     ~ModelTexture();
     ModelTexture(const ModelTexture&) = delete;
     ModelTexture& operator=(const ModelTexture&) = delete;

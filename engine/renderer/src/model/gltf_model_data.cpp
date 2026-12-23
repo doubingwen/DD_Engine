@@ -3,6 +3,7 @@
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/matrix.hpp>
 
@@ -116,8 +117,34 @@ void appendPrimitive(ModelData& model, const cgltf_data& asset, const cgltf_prim
     }
 }
 
+LocalLight readLocalLight(const cgltf_light& source, const glm::mat4& transform) {
+    // KHR_lights_punctual 的位置取节点原点。缩放不改变发光强度、照射距离和锥角。
+    LocalLight light;
+    light.position = glm::vec3(transform[3]);
+    light.color = glm::make_vec3(source.color);
+    light.intensity = source.intensity;
+    light.range = source.range;
+    if (source.type == cgltf_light_type_spot) {
+        // glTF 聚光灯沿节点的局部 -Z 轴出射，转换到模型空间后去掉方向向量的长度缩放。
+        const glm::vec3 forward = -glm::vec3(transform[2]);
+        const float length = glm::length(forward);
+        if (!std::isfinite(length) || length == 0.0f)
+            throw std::runtime_error("Invalid glTF spot light direction");
+        light.direction = forward / length;
+        light.innerConeAngle = source.spot_inner_cone_angle;
+        light.outerConeAngle = source.spot_outer_cone_angle;
+        if (!(light.innerConeAngle >= 0.0f && light.innerConeAngle < light.outerConeAngle &&
+              light.outerConeAngle <= glm::half_pi<float>()))
+            throw std::runtime_error("Invalid glTF spot light cone angles");
+    }
+    return light;
+}
+
 void appendNode(ModelData& model, const cgltf_data& asset, const cgltf_node& node) {
-    if (node.mesh || (node.camera && !model.camera)) {
+    // 场景已有独立的方向光，这里只导入点光源和聚光灯。灯光节点可以不带网格。
+    const bool hasLocalLight = node.light &&
+        (node.light->type == cgltf_light_type_point || node.light->type == cgltf_light_type_spot);
+    if (node.mesh || hasLocalLight || (node.camera && !model.camera)) {
         glm::mat4 world{1.0f};
         cgltf_node_transform_world(&node, glm::value_ptr(world));
         // 将 glTF 的 (X, Y, Z) 转为引擎使用的 (Z, X, Y)。
@@ -125,6 +152,7 @@ void appendNode(ModelData& model, const cgltf_data& asset, const cgltf_node& nod
             {0, 1, 0, 0}, {0, 0, 1, 0}, {1, 0, 0, 0}, {0, 0, 0, 1},
         };
         const glm::mat4 transform = yUpToZUp * world;
+        if (hasLocalLight) model.localLights.push_back(readLocalLight(*node.light, transform));
         if (node.camera && !model.camera) {
             const glm::vec3 forward = -glm::vec3(transform[2]);
             if (glm::dot(forward, forward) > 0.0f)

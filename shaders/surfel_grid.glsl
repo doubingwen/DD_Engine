@@ -29,6 +29,13 @@ float calculateSurfelRadius(vec3 worldPosition, float previousRadius) {
     return min(mix(previousRadius, target, 0.1), maxRadius);
 }
 
+// 休眠盘的目标面积是普通盘的 16 倍，半径乘 4。仍受所在网格的半格上限约束。
+float sleepingSurfelRadius(vec3 position) {
+    float depth = max(0.5 * surfelGridWidth, surfelGridDepth(position - eye.xyz));
+    float maxRadius = depth / float(surfelGridResolution);
+    return min(4.0 * calculateSurfelRadius(position, 0.0), maxRadius);
+}
+
 // 把面内投影坐标 [-1, 1] 映射到格号 [0, 63]。内部边界用 ceil 再减 1，归入较小的格号。
 ivec2 surfelFaceCell(vec2 projected) {
     ivec2 uv = ivec2(ceil(projected * (0.5 * surfelGridResolution))) + surfelGridResolution / 2 - 1;

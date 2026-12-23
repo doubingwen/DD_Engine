@@ -6,14 +6,10 @@
 #include "gbuffer_read.glsl"
 #include "surfel_grid.glsl"
 #include "surfel.glsl"
+#include "surfel_spawn.glsl"
 
 layout(local_size_x = surfelCoverageGroupSize, local_size_y = surfelCoverageGroupSize) in;
 
-layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
-layout(set = 0, binding = 1, std430) buffer Geometry { Surfel surfels[]; };
-layout(set = 0, binding = 2, std430) writeonly buffer Active { uint alive[]; };
-layout(set = 0, binding = 3, std430) readonly buffer Free { uint dead[]; };
-layout(set = 0, binding = 4, std430) buffer Recycle { SurfelRecycleInfo recycleInfo[]; };
 layout(set = 0, binding = 5) uniform texture2D cameraDepth;
 layout(set = 0, binding = 6) uniform texture2D worldNormals;
 layout(set = 0, binding = 7, std430) readonly buffer Grid {
@@ -24,56 +20,80 @@ layout(set = 0, binding = 7, std430) readonly buffer Grid {
 layout(set = 0, binding = 8, std430) readonly buffer References { uint cellToSurfel[]; };
 // 主画面启用 GI 时与 B 共用 HDR 反弹光。G 写天空可见度，其余情况输出覆盖度。
 #ifdef DD_SURFEL_BOUNCE
+#include "surfel_depth.glsl"
 layout(set = 0, binding = 9, rgba16f) uniform writeonly image2D resultMap;
+layout(set = 0, binding = 10) uniform sampler2D depthAtlas;
 #else
 layout(set = 0, binding = 9, r32f) uniform writeonly image2D resultMap;
 #endif
 layout(push_constant) uniform Generation {
     uint generationFrame; // 与像素编号一起生成随机种子。
     uint gatherLighting;
+    uint inheritLighting;
 };
 
 // 覆盖度是附近圆盘的贡献之和，单个圆盘最多贡献 1。目标越低，同一表面需要的圆盘越少。
-const float targetCoverage = 0.75;
+const float targetCoverage = 2.0;
 // 保留补点和回收之间的间隔，减少同一区域反复生成、回收。
-const float crowdedCoverage = 2.75;
+const float crowdedCoverage = 4.0;
+// 新盘逐渐参与插值，达到这个帧龄后使用完整权重。
+const float blendingFrames = 240.0;
 
 // Fill 已将跨格的圆盘登记到所有候选格子，每个采样点只查自己所在的格子。
 float calculateCoverage(uint index, vec3 position, vec3 normal, out float strongest, out uint strongestID,
-                        out vec3 gathered) {
+                        out vec3 gathered, out bool canInherit) {
     strongest = 0.0;
     strongestID = 0u;
+    canInherit = false;
     vec3 lightSum = vec3(0.0);
     float totalWeight = 0.0;
+#ifdef DD_SURFEL_BOUNCE
+    float maxVisibility = 0.0;
+#endif
     //从格子拿到surfel数据
     CellInfo cell = cells[index];
     float coverage = 0.0;
     for (uint i = 0u; i < cell.count; ++i) {
         uint id = cellToSurfel[cell.offset + i];
-        Surfel surfel = surfels[id];
-        float dist = distance(position, surfel.position);
+        vec3 center = surfels[id].position;
+        float radius = surfels[id].radius;
+        float dist = distance(position, center);
         //看当前采样点是否被圆盘影响
-        if (dist >= surfel.radius) continue;
+        if (dist >= radius) continue;
 
         // 法线越一致、距离圆心越近，贡献越大。只限制单个贡献，总覆盖度允许超过 1。
-        float alignment = clamp(dot(normal, surfel.normal), 0.0, 1.0);
-        float falloff = 1.0 - dist / surfel.radius;
+        vec3 surfelNormal = surfels[id].normal;
+        float alignment = clamp(dot(normal, surfelNormal), 0.0, 1.0);
+        float falloff = 1.0 - dist / radius;
         float contribution = smoothstep(0.0, 1.0, alignment * falloff);
         if (contribution <= 0.0) continue;
+        // 休眠盘只由贴近同一表面的屏幕采样唤醒，避免隔墙唤醒。并发读写 status 都走原子操作。
+        float height = abs(dot(position - center, surfelNormal)) / radius;
+        if ((alignment <= 0.9 || height >= 0.1) && (atomicOr(recycleInfo[id].status, 0u) & surfelSleeping) != 0u)
+            continue;
+        uint oldStatus = atomicOr(recycleInfo[id].status, surfelSeen);
+        if ((oldStatus & surfelSeen) == 0u) recycleInfo[id].lastSeenFrame = generationFrame;
+        // 本帧仍保持休眠。下一帧 Update 缩回普通半径后才参与覆盖度、插值和继承。
+        if ((oldStatus & surfelSleeping) != 0u) continue;
         coverage += contribution;
 
         // 复用覆盖度查询。圆盘越成熟、采样点越贴近它的切平面，权重越大。
-        // 这些额外权重只用于插值，不参与补点和回收。
+        // 插值结果也能用于新盘初始化。额外权重不参与补点和回收。
         // 通过圆盘获得该采样点的反弹光或天空可见度。
         if (gatherLighting != 0u) {
-            float ageWeight = smoothstep(0.0, 10.0, float(recycleInfo[id].frame));
-            float height = abs(dot(position - surfel.position, surfel.normal)) / surfel.radius;
+            float ageWeight = smoothstep(0.0, blendingFrames, float(recycleInfo[id].frame));
             float planeWeight = 1.0 - smoothstep(0.05, 0.20, height);
             float weight = contribution * ageWeight * planeWeight;
 #ifdef DD_SURFEL_BOUNCE
-            lightSum += weight * surfel.indirectDiffuse;
+            // 从供光圆盘看向像素对应的表面点。遮挡只影响插值，不改变覆盖度和回收规则。
+            if (weight > 0.0) {
+                float visibility = surfelVisibility(depthAtlas, id, surfelNormal, position - center);
+                weight *= visibility;
+                maxVisibility = max(maxVisibility, visibility);
+            }
+            lightSum += weight * surfels[id].indirectDiffuse;
 #else
-            lightSum.x += weight * surfel.skyVisibility;
+            lightSum.x += weight * surfels[id].skyVisibility;
 #endif
             totalWeight += weight;
         }
@@ -81,13 +101,15 @@ float calculateCoverage(uint index, vec3 position, vec3 normal, out float strong
             strongest = contribution;
             strongestID = id;
         }
-        // 圆盘对覆盖度有贡献就算被看到。atomicOr 加上可见标记，同时保留已有的过密标记。
-        // 按位或会保持已经置 1 的位。只有旧值中可见位为 0 的线程写入本帧号。
-        uint oldStatus = atomicOr(recycleInfo[id].status, surfelSeen);
-        if ((oldStatus & surfelSeen) == 0u) recycleInfo[id].lastSeenFrame = generationFrame;
     }
     // -1 表示没有可用样本。零值表示有样本，但该处没有收到光。
     gathered = totalWeight > 0.0 ? lightSum / totalWeight : vec3(-1.0);
+#ifdef DD_SURFEL_BOUNCE
+    // 只有一个圆盘时，归一化会把可见度约掉。所有候选都受遮挡时保留最可见方向的衰减。
+    if (totalWeight > 0.0) gathered *= maxVisibility;
+    // 插值可用于显示。要跨帧继承，还要排除几乎没有贡献的边缘样本和明显隔墙的样本。
+    canInherit = inheritLighting != 0u && totalWeight >= 0.01 && maxVisibility >= 0.5;
+#endif
     return coverage;
 }
 
@@ -139,23 +161,15 @@ bool selectCandidate(bool valid, float coverage, uint seed, float strongest, out
     return lowest && priority == winningPriority;
 }
 
-void generateSurfel(vec3 position, vec3 normal) {
-    // 各组并发申请不同的活跃列表下标。越过容量时撤销本次计数，不访问任何槽位。
-    uint capacity = uint(dead.length());
-    //aliveCount 是当前alive数量，activeIndex是当前alive空闲位置的索引
-    uint activeIndex = atomicAdd(aliveCount, 1u);
-    if (activeIndex >= capacity) {
-        atomicAdd(aliveCount, -1u);
-        return;
-    }
-    //从dead尾部取一个圆盘ID
-    uint id = dead[capacity - 1u - activeIndex];
+void generateSurfel(vec3 position, vec3 normal, vec3 gathered, bool canInherit) {
     // 复用 ID 时，按新位置计算初始半径，不沿用上一个圆盘的半径。
     float radius = calculateSurfelRadius(position, 0.0);
-    surfels[id] = Surfel(position, radius, normal, 0.0, vec3(0.0));
-    // 新圆盘来自可见表面。按成员顺序填写满寿命、0 次更新、已看到、当前生成帧号。
-    recycleInfo[id] = SurfelRecycleInfo(surfelMaxLife, 0u, surfelSeen, generationFrame);
-    alive[activeIndex] = id;
+    // 只继承该点的间接光。旧槽位的方差、天空可见度、采样序号和年龄都要清零。
+    vec3 initialLight = canInherit ? gathered : vec3(0.0);
+    uint status = surfelSeen;
+    if (canInherit) status |= surfelInherited;
+    SurfelRecycleInfo info = SurfelRecycleInfo(surfelMaxLife, 0u, status, generationFrame, 0u);
+    spawnSurfel(position, normal, radius, initialLight, info);
 }
 /*
                   main()
@@ -199,6 +213,7 @@ void main() {
     uint cellIndex = invalidSurfelCell;
     float coverage = 0.0;
     vec3 gathered = vec3(-1.0);
+    bool canInherit = false;
     float strongest = 0.0; //	单个圆盘的最大贡献值
     uint strongestID = 0u; // 	贡献最大的圆盘 ID
     float depth = inBounds ? texelFetch(cameraDepth, pixel, 0).r : 1.0;
@@ -208,7 +223,7 @@ void main() {
         normal = decodeNormal(texelFetch(worldNormals, pixel, 0).ba);
         cellIndex = surfelGridIndex(surfelGridCell(position, eye.xyz));
         if (cellIndex != invalidSurfelCell)
-            coverage = calculateCoverage(cellIndex, position, normal, strongest, strongestID, gathered);
+            coverage = calculateCoverage(cellIndex, position, normal, strongest, strongestID, gathered, canInherit);
     }
     if (inBounds) {
         vec3 result = gatherLighting != 0u ? gathered : vec3(coverage);
@@ -228,5 +243,5 @@ void main() {
     // SurfelPlus 的补点概率。新圆盘下一帧才进入网格，不影响本帧其他组的查询。
     float probability = depth * 0.3 * (targetCoverage - coverage);
     float randomValue = random01(seed ^ 0x9e3779b9u);
-    if (randomValue < probability) generateSurfel(position, normal);
+    if (randomValue < probability) generateSurfel(position, normal, gathered, canInherit);
 }

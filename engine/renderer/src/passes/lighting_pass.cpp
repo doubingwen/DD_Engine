@@ -1,6 +1,7 @@
 #include "lighting_pass.h"
 #include "directional_light_constants.h"
 #include "camera/camera_gpu_resources.h"
+#include "light_gpu_resources.h"
 #include "geometry_pass.h"
 #include "shadow_pass.h"
 #include "dd/renderer/scene.h"
@@ -25,6 +26,12 @@ constexpr std::uint32_t fragmentCode[] = {
 };
 constexpr std::uint32_t bounceFragmentCode[] = {
 #include "lighting.frag.bounce.inc"
+};
+constexpr std::uint32_t shadowFragmentCode[] = {
+#include "lighting.frag.shadows.inc"
+};
+constexpr std::uint32_t shadowBounceFragmentCode[] = {
+#include "lighting.frag.shadows_bounce.inc"
 };
 
 // set 0 的 binding 0～3 为材质，4 为相机深度，5 为 Generate 写入的半分辨率间接光。
@@ -83,12 +90,15 @@ void LightingPass::releaseDescriptors() noexcept {
 
 void LightingPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView target, VkExtent2D extent,
                           VkFormat colorFormat, const GBuffer& gbuffer, const CameraBindings& camera,
-                          const ShadowMap& shadow, const Scene& scene, VkImageView indirectDiffuse) {
-    auto& pipeline = pipelines_[{colorFormat, indirectDiffuse != VK_NULL_HANDLE}];
+                          const ShadowMap& shadow, const Scene& scene, const LightBindings& lights,
+                          VkImageView indirectDiffuse) {
+    auto& pipeline = pipelines_[{colorFormat, indirectDiffuse != VK_NULL_HANDLE, lights.localShadows}];
     if (!pipeline) {
-        const VkDescriptorSetLayout layouts[] = {gbufferLayout_, camera.layout, shadow.layout};
+        const VkDescriptorSetLayout layouts[] = {gbufferLayout_, camera.layout, shadow.layout, lights.layout};
         using ShaderCode = std::span<const std::uint32_t>;
-        const ShaderCode fragment = indirectDiffuse ? ShaderCode{bounceFragmentCode} : ShaderCode{fragmentCode};
+        ShaderCode fragment = indirectDiffuse ? ShaderCode{bounceFragmentCode} : ShaderCode{fragmentCode};
+        if (lights.localShadows)
+            fragment = indirectDiffuse ? ShaderCode{shadowBounceFragmentCode} : ShaderCode{shadowFragmentCode};
         pipeline = std::make_unique<dd_vulkan::GraphicsPipeline>(
             device_, colorFormat, vertexCode, fragment, std::span<const VkVertexInputBindingDescription>{},
             std::span<const VkVertexInputAttributeDescription>{}, std::span{&lightRange, 1}, layouts);
@@ -110,9 +120,9 @@ void LightingPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkIm
     vkCmdSetCullMode(commands, VK_CULL_MODE_NONE);
     vkCmdSetFrontFace(commands, VK_FRONT_FACE_COUNTER_CLOCKWISE);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->handle());
-    const VkDescriptorSet sets[] = {gbufferSet, camera.set, shadow.set};
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->layout(), 0, 3, sets, 0, nullptr);
-    pushDirectionalLight(commands, pipeline->layout(), scene);
+    const VkDescriptorSet sets[] = {gbufferSet, camera.set, shadow.set, lights.set};
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->layout(), 0, 4, sets, 0, nullptr);
+    pushDirectionalLight(commands, pipeline->layout(), scene, lights.environmentIntensity);
     vkCmdDraw(commands, 3, 1, 0, 0);
     vkCmdEndRendering(commands);
 }

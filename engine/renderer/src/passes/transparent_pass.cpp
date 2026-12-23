@@ -2,6 +2,7 @@
 
 #include "camera/camera_gpu_resources.h"
 #include "directional_light_constants.h"
+#include "light_gpu_resources.h"
 #include "shadow_pass.h"
 
 #include <algorithm>
@@ -17,6 +18,9 @@ constexpr std::uint32_t vertexCode[] = {
 constexpr std::uint32_t fragmentCode[] = {
 #include "transparent.frag.inc"
 };
+constexpr std::uint32_t shadowFragmentCode[] = {
+#include "transparent.frag.shadows.inc"
+};
 constexpr VkPushConstantRange ranges[] = {{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(Matrix4)}, lightRange};
 
 struct TransparentDraw {
@@ -29,7 +33,7 @@ struct TransparentDraw {
 
 void TransparentPass::record(VkCommandBuffer commands, VkImageView target, VkFormat colorFormat, VkImageView depth,
                              VkExtent2D extent, const Scene& scene, const Matrix4& view,
-                             const CameraBindings& camera, const ShadowMap& shadow) {
+                             const CameraBindings& camera, const ShadowMap& shadow, const LightBindings& lights) {
     std::vector<TransparentDraw> draws;
     for (const auto& object : scene.objects()) {
         const Matrix4 modelView = view * object.modelMatrix;
@@ -45,10 +49,13 @@ void TransparentPass::record(VkCommandBuffer commands, VkImageView target, VkFor
         return a.viewDepth > b.viewDepth;
     });
 
-    auto& pipeline = pipelines_[colorFormat];
+    auto& pipeline = pipelines_[{colorFormat, lights.localShadows}];
     if (!pipeline) {
-        const VkDescriptorSetLayout layouts[] = {draws.front().object->model->texture().layout(), camera.layout, shadow.layout};
-        pipeline = std::make_unique<dd_vulkan::GraphicsPipeline>(device_, colorFormat, vertexCode, fragmentCode,
+        const VkDescriptorSetLayout layouts[] = {
+            draws.front().object->model->texture().layout(), camera.layout, shadow.layout, lights.layout};
+        using ShaderCode = std::span<const std::uint32_t>;
+        const ShaderCode fragment = lights.localShadows ? ShaderCode{shadowFragmentCode} : ShaderCode{fragmentCode};
+        pipeline = std::make_unique<dd_vulkan::GraphicsPipeline>(device_, colorFormat, vertexCode, fragment,
             Model::modelVertexBindings, Model::modelVertexAttributes, ranges, layouts, depthFormat_,
             dd_vulkan::GraphicsPipeline::SurfaceMode::AlphaBlend);
     }
@@ -77,8 +84,8 @@ void TransparentPass::record(VkCommandBuffer commands, VkImageView target, VkFor
     vkCmdSetScissor(commands, 0, 1, &area);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->handle());
     const VkPipelineLayout layout = pipeline->layout();
-    const VkDescriptorSet sceneSets[] = {camera.set, shadow.set};
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 2, sceneSets, 0, nullptr);
+    const VkDescriptorSet sceneSets[] = {camera.set, shadow.set, lights.set};
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 3, sceneSets, 0, nullptr);
     pushDirectionalLight(commands, layout, scene);
     for (const auto& draw : draws) {
         const Model& model = *draw.object->model;

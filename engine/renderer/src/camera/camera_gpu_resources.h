@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dd/renderer/frame_bindings.h"
 #include "dd/vulkan/upload_buffer.h"
 
 #include <glm/vec2.hpp>
@@ -11,11 +12,6 @@
 namespace dd_renderer {
 
 struct CameraView;
-
-struct CameraBindings {
-    VkDescriptorSetLayout layout;
-    VkDescriptorSet set;
-};
 
 /// 管理几何和光照 Pass 共享的相机 UBO 和描述符，每个在途帧各用一套。
 class CameraGpuResources {

@@ -59,9 +59,20 @@ public:
     [[nodiscard]] const ModelTexture& texture(std::size_t index = 0) const { return *textures_.at(index); }
     [[nodiscard]] std::span<const ModelPrimitive> primitives() const noexcept { return primitives_; }
 
+    /// 仅发光部件保留少量 CPU 几何。实例变换后按实际世界面积分配采样概率。
+    struct EmissiveTriangle {
+        glm::vec3 a, b, c;
+        glm::vec3 normal;
+        float luminance;
+    };
+    [[nodiscard]] std::span<const EmissiveTriangle> emissiveTriangles(std::size_t primitive) const {
+        return emissiveTriangles_.at(primitive);
+    }
+
 private:
     std::vector<Material> materials_;
     std::vector<ModelPrimitive> primitives_;
+    std::vector<std::vector<EmissiveTriangle>> emissiveTriangles_;
     std::array<float, 3> boundsMin_{};
     std::array<float, 3> boundsMax_{};
     std::size_t vertexCount_;

@@ -1,2 +1,4 @@
+models/living_room/living_room.gltf
+models/cornell_box/cornell_box.gltf
 models/bistro/combined/Bistro.gltf
 models/bistro/BistroInterior.gltf

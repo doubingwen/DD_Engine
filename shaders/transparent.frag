@@ -1,6 +1,9 @@
-#version 450
+#version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_samplerless_texture_functions : require
+#ifdef DD_LOCAL_SHADOWS
+#extension GL_EXT_ray_query : require
+#endif
 
 #include "camera.glsl"
 #include "surface_lighting.glsl"

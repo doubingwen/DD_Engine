@@ -17,11 +17,10 @@ constexpr uint32_t fillCode[] = {
 #include "surfel_grid_fill.comp.inc"
 };
 
-// 中心区有 resolution 层，六个外区各有 layers 层，每层均为 resolution² 个格子。
+// 建表和休眠补点共享同一个格子总数。
 static_assert(surfelGridResolution > 0 && surfelGridResolution % 2 == 0);
 static_assert(surfelGridLayers > 0 && surfelGridGroupSize > 0);
-constexpr uint32_t cellCount = surfelGridResolution * surfelGridResolution *
-                               (surfelGridResolution + 6 * surfelGridLayers);
+constexpr uint32_t cellCount = surfelGridCellCount;
 // 对应 surfel_grid_buffers.glsl 中两个全局计数器和每格的 {offset, count}。
 constexpr VkDeviceSize cellInfoBytes = (2 + 2 * cellCount) * sizeof(uint32_t);
 // 共享容量预算，单个圆盘可以引用超过 32 格。实际可用项数由着色器查询缓冲长度。
@@ -101,6 +100,6 @@ SurfelGrid SurfelGridBuildPass::record(VkCommandBuffer commands, std::size_t fra
     vkCmdDispatch(commands, surfelGroups, 1, 1);
     surfelBarrier(commands, compute, storageWrite,
                 compute | VK_PIPELINE_STAGE_2_COPY_BIT, storageAccess | VK_ACCESS_2_TRANSFER_READ_BIT);
-    return {cellInfo.handle(), cellToSurfel.handle()};
+    return grid();
 }
 } // namespace dd_renderer

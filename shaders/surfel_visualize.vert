@@ -24,28 +24,34 @@ void main() {
     }
 
     // 在圆盘自身的切平面内展开两个三角形。法线接近 Z 轴时换一个参考轴。
-    Surfel surfel = surfels[id];
-    vec3 axis = abs(surfel.normal.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
-    vec3 tangent = normalize(cross(axis, surfel.normal));
-    vec3 bitangent = cross(surfel.normal, tangent);
+    vec3 position = surfels[id].position;
+    vec3 normal = surfels[id].normal;
+    vec3 axis = abs(normal.z) < 0.99 ? vec3(0, 0, 1) : vec3(0, 1, 0);
+    vec3 tangent = normalize(cross(axis, normal));
+    vec3 bitangent = cross(normal, tangent);
     const vec2 corners[6] = vec2[](
         vec2(-1, -1), vec2(1, -1), vec2(1, 1),
         vec2(-1, -1), vec2(1, 1), vec2(-1, 1));
     localPosition = corners[gl_VertexIndex];
-    radius = surfel.radius;
-    worldPosition = surfel.position + radius * (localPosition.x * tangent + localPosition.y * bitangent);
+    radius = surfels[id].radius;
+    worldPosition = position + radius * (localPosition.x * tangent + localPosition.y * bitangent);
     mat4 vp = P * V;
     gl_Position = vp * vec4(worldPosition, 1.0);
     gl_Position.xy += jitter * gl_Position.w;
 
     // 单独投影圆心，让白点始终保持相同的屏幕尺寸。
-    vec4 center = vp * vec4(surfel.position, 1.0);
+    vec4 center = vp * vec4(position, 1.0);
     centerPixel = center.w > 0.0 ? (center.xy / center.w + jitter + 1.0) * 0.5 * viewportSize : vec2(-10.0);
 
     // R 显示环境可见度，V 保留按槽位编号生成的稳定颜色。
     if (showSkyVisibility != 0u) {
         // 只在显示时抬高黑位，确保完全遮挡的圆盘仍能和没有圆盘的黑色空隙区分开。
-        color = vec3(mix(0.02, 1.0, surfel.skyVisibility));
+        color = vec3(mix(0.02, 1.0, surfels[id].skyVisibility));
+        return;
+    }
+    // V 视图中青色代表尚未唤醒的圆盘，转动相机后可观察它恢复为普通 ID 色。
+    if ((recycleInfo[id].status & surfelSleeping) != 0u) {
+        color = vec3(0.0, 1.0, 1.0);
         return;
     }
     uint hash = hash32(id);

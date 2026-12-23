@@ -4,13 +4,14 @@
 
 #include <map>
 #include <memory>
-#include <utility>
+#include <tuple>
 #include <vector>
 
 namespace dd_renderer {
 
 struct GBuffer;
 struct CameraBindings;
+struct LightBindings;
 struct ShadowMap;
 class Scene;
 
@@ -24,7 +25,8 @@ public:
 
     void record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView target, VkExtent2D extent,
                 VkFormat colorFormat, const GBuffer& gbuffer, const CameraBindings& camera,
-                const ShadowMap& shadow, const Scene& scene, VkImageView indirectDiffuse = VK_NULL_HANDLE);
+                const ShadowMap& shadow, const Scene& scene, const LightBindings& lights,
+                VkImageView indirectDiffuse = VK_NULL_HANDLE);
 
 private:
     void releaseDescriptors() noexcept;
@@ -32,8 +34,8 @@ private:
     VkDescriptorSetLayout gbufferLayout_{};
     VkDescriptorPool pool_{};
     std::vector<VkDescriptorSet> sets_;
-    // 按目标格式和是否采样间接光区分管线。
-    std::map<std::pair<VkFormat, bool>, std::unique_ptr<dd_vulkan::GraphicsPipeline>> pipelines_;
+    // 按目标格式、是否采样间接光、是否追踪局部光阴影区分管线。
+    std::map<std::tuple<VkFormat, bool, bool>, std::unique_ptr<dd_vulkan::GraphicsPipeline>> pipelines_;
 };
 
 } // namespace dd_renderer

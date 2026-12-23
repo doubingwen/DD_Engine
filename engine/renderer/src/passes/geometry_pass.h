@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dd/renderer/frame_bindings.h"
 #include "dd/vulkan/graphics_pipeline.h"
 #include "dd/vulkan/image.h"
 
@@ -12,7 +13,6 @@
 
 namespace dd_renderer {
 
-struct CameraBindings;
 class Scene;
 
 /// 当前帧可见表面的材质、两种法线和相机深度。
@@ -27,6 +27,10 @@ struct GBuffer {
 
     std::array<dd_vulkan::Image, colorCount> colors;
     dd_vulkan::Image depth;
+
+    [[nodiscard]] SurfaceBindings surface() const noexcept {
+        return {depth.extent(), depth.view(), colors[1].view()};
+    }
 };
 
 /// 在每帧槽的 GBuffer 中记录可见的不透明表面。

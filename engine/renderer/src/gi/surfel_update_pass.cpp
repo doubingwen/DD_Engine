@@ -14,7 +14,7 @@ constexpr uint32_t updateCode[] = {
 
 SurfelUpdatePass::SurfelUpdatePass(VkDevice device, VkPhysicalDevice physicalDevice,
                                    VkDescriptorSetLayout cameraLayout, uint32_t frameCount)
-    : device_(device), bindings_(device, physicalDevice, cameraLayout, frameCount, 6),
+    : device_(device), bindings_(device, physicalDevice, cameraLayout, frameCount, 6, sizeof(uint32_t)),
       snapshot_(device, physicalDevice, (2 + SurfelPool::capacity) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
     prepareUpdate_ = bindings_.makePipeline(prepareCode);
     try {
@@ -31,7 +31,7 @@ SurfelUpdatePass::~SurfelUpdatePass() {
 }
 
 void SurfelUpdatePass::record(VkCommandBuffer commands, std::size_t frameIndex,
-                              VkDescriptorSet cameraSet, const SurfelPool& pool) {
+                              VkDescriptorSet cameraSet, const SurfelPool& pool, SleepingMode sleepingMode) {
     // 前五个绑定与 Generate 一致，binding 5 是本 Pass 的临时缓冲。
     const VkBuffer handles[] = {pool.aliveCount.handle(), pool.surfels.handle(), pool.alive.handle(),
                                 pool.dead.handle(), pool.recycleInfo.handle(), snapshot_.handle()};
@@ -51,6 +51,7 @@ void SurfelUpdatePass::record(VkCommandBuffer commands, std::size_t frameIndex,
 
     // 所有线程读旧名单，分别写入 alive 和 dead。建表只会读到整理后的名单。
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, update_);
+    vkCmdPushConstants(commands, bindings_.layout(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sleepingMode), &sleepingMode);
     vkCmdDispatch(commands, groups, 1, 1);
     surfelBarrier(commands, compute, write, compute | VK_PIPELINE_STAGE_2_COPY_BIT,
                   access | VK_ACCESS_2_TRANSFER_READ_BIT);

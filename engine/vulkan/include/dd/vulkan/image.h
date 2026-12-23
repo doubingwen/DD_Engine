@@ -23,6 +23,9 @@ public:
     [[nodiscard]] std::uint32_t mipLevels() const noexcept { return mipLevels_; }
     [[nodiscard]] VkExtent2D extent() const noexcept { return extent_; }
 
+    /// 录制单层二维颜色纹理的首次上传，生成 mip 链并转为指定着色器阶段可采样的只读布局。
+    void recordPixelCopy(VkCommandBuffer cmd, VkBuffer staging, VkPipelineStageFlags2 samplingStages) const;
+
 private:
     void release() noexcept;
     VkDevice device_;

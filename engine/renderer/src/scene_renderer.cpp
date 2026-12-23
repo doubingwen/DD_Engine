@@ -1,11 +1,7 @@
 #include "dd/renderer/scene_renderer.h"
 
 #include "camera/camera_gpu_resources.h"
-#include "gi/surfel_generation_pass.h"
-#include "gi/surfel_grid_build_pass.h"
-#include "gi/surfel_ray_pass.h"
-#include "gi/surfel_update_pass.h"
-#include "gi/surfel_visualization_pass.h"
+#include "light_gpu_resources.h"
 #include "passes/geometry_pass.h"
 #include "passes/lighting_pass.h"
 #include "passes/shadow_pass.h"
@@ -13,17 +9,11 @@
 #include "passes/transparent_pass.h"
 #include "dd/vulkan/check_result.h"
 
-#include <algorithm>
 #include <cstdint>
-#include <iostream>
 #include <limits>
 
 namespace dd_renderer {
 namespace {
-
-bool isSkyView(SurfelView view) {
-    return view == SurfelView::SkyVisibility || view == SurfelView::GatheredSky;
-}
 
 /// 描述交换链图像在屏障一侧的布局、流水线阶段和访问类型。
 struct ImageAccess {
@@ -69,7 +59,8 @@ using dd_vulkan::checkVkResult;
 
 SceneRenderer::SceneRenderer(const dd_vulkan::Device& device,
                              VkPhysicalDevice physicalDevice, VkSurfaceKHR surface, const Scene& scene)
-    : device_(device), physicalDevice_(physicalDevice), surface_(surface), scene_(scene) {
+    : device_(device), physicalDevice_(physicalDevice), surface_(surface), scene_(scene),
+      rayTracing_(device, physicalDevice, scene), surfelGI_(rayTracing_, frameCount) {
     const VkDevice handle = device_.handle();
     try {
         const VkCommandPoolCreateInfo poolInfo{
@@ -97,12 +88,12 @@ SceneRenderer::SceneRenderer(const dd_vulkan::Device& device,
         }
 
         cameraResources_ = std::make_unique<CameraGpuResources>(handle, physicalDevice_,
-            static_cast<std::uint32_t>(frames_.size()));
+            frameCount);
         shadowPass_ = std::make_unique<ShadowPass>(handle, physicalDevice_, scene_, frames_.size());
         geometryPass_ = std::make_unique<GeometryPass>(handle, physicalDevice_, scene_, frames_.size());
         transparentPass_ = std::make_unique<TransparentPass>(handle, geometryPass_->depthFormat());
         taaPass_ = std::make_unique<TAAPass>(handle, physicalDevice_);
-        lightingPass_ = std::make_unique<LightingPass>(handle, static_cast<std::uint32_t>(frames_.size()));
+        lightingPass_ = std::make_unique<LightingPass>(handle, frameCount);
     } catch (...) {
         releaseFrameResources();
         throw;
@@ -139,46 +130,68 @@ void SceneRenderer::setTaaEnabled(bool enabled) noexcept {
     }
 }
 
+void SceneRenderer::setEnvironmentEnabled(bool enabled) noexcept {
+    environmentEnabled_ = enabled;
+}
+
+bool SceneRenderer::environmentEnabled() const noexcept {
+    return environmentEnabled_ && !scene_.environmentMap().empty() && scene_.environmentIntensity() > 0.0f;
+}
+
 void SceneRenderer::setDiffuseBounceCount(std::uint32_t count) noexcept {
-    count = std::clamp(count, 1u, maxDiffuseBounces);
-    if (count == diffuseBounceCount_) return;
-    diffuseBounceCount_ = count;
-    // 这里丢弃旧画面的 TAA 历史，圆盘的光照历史由 SurfelRayPass 在追踪时重置。
-    resetTemporalHistory();
+    if (surfelGI_.setDiffuseBounceCount(count)) resetTemporalHistory();
+}
+
+void SceneRenderer::setBounceCacheEnabled(bool enabled) noexcept {
+    if (surfelGI_.setBounceCacheEnabled(enabled)) resetTemporalHistory();
+}
+
+void SceneRenderer::setRussianRouletteEnabled(bool enabled) noexcept {
+    if (surfelGI_.setRussianRouletteEnabled(enabled)) resetTemporalHistory();
+}
+
+void SceneRenderer::setSurfelRayGuidingEnabled(bool enabled) noexcept {
+    if (surfelGI_.setRayGuidingEnabled(enabled)) resetTemporalHistory();
+}
+
+void SceneRenderer::setSurfelSharingEnabled(bool enabled) noexcept {
+    if (surfelGI_.setSharingEnabled(enabled)) resetTemporalHistory();
 }
 
 void SceneRenderer::setSurfelView(SurfelView view) noexcept {
-    if (!scene_.surfelPool()) view = SurfelView::Off;
-    if (isSkyView(view) && !device_.supportsRayQuery()) return;
-    if (view == SurfelView::DiffuseBounce && !device_.supportsRayMaterialTextures()) return;
-    if (surfelView_ == view) return;
-    // V 暂停采样。主画面与 B 共用反弹光历史，R 与 G 共用天空历史。
-    // 两种光照之间切换时，SurfelRayPass 会在下一次追踪前重置历史。
-    if (surfelRayPass_ && view == SurfelView::Id) surfelRayPass_->resetHistory();
-    surfelView_ = view;
-    resetTemporalHistory();
+    if (surfelGI_.setView(view)) resetTemporalHistory();
 }
 
 void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::SwapchainImage& image,
                                    VkExtent2D extent, VkFormat colorFormat) {
-    const bool visualize = surfelView_ != SurfelView::Off;
-    const SurfelPool* pool = scene_.surfelPool();
-    const bool requestBounce = pool && device_.supportsRayMaterialTextures() &&
-                               (!visualize || surfelView_ == SurfelView::DiffuseBounce);
-    // 主画面与调试视图复用加速结构。只移动相机时无需重建。
-    if ((requestBounce || isSkyView(surfelView_)) && (!surfelRayPass_ || !surfelRayPass_->matches(scene_))) {
-        if (surfelRayPass_) {
-            checkVkResult(vkDeviceWaitIdle(device_.handle()), "vkDeviceWaitIdle(rebuild surfel scene)");
-            surfelRayPass_.reset();
-        }
-        surfelRayPass_ = std::make_unique<SurfelRayPass>(device_, physicalDevice_, scene_);
-        if (device_.supportsRayMaterialTextures() && !surfelRayPass_->supportsBounce())
-            std::cerr << "Surfel material table exceeds device limits. Direct lighting only.\n";
+    // 换图时两个在途帧仍可能引用旧描述集。仅改变强度或按 E 时，无需等待或重新上传。
+    const bool environmentChanged = !lightResources_ || lightResources_->environmentPath() != scene_.environmentMap();
+    if (environmentChanged) {
+        if (lightResources_) checkVkResult(vkDeviceWaitIdle(device_.handle()), "vkDeviceWaitIdle(change environment)");
+        lightResources_ = std::make_unique<LightGpuResources>(
+            device_, physicalDevice_, frameCount, scene_.environmentMap());
     }
-    const bool bounce = requestBounce && surfelRayPass_->supportsBounce();
-    if (surfelView_ == SurfelView::DiffuseBounce && !bounce) {
-        setSurfelView(SurfelView::GatheredSky);
+    const float environmentIntensity = environmentEnabled() ? scene_.environmentIntensity() : 0.0f;
+    const auto lightRevision = localLightsEnabled() ? scene_.localLightRevision() : 0;
+    const bool lightingChanged = environmentChanged || lightRevision != lastLocalLightRevision_ ||
+                                 lastEnvironmentIntensity_ != environmentIntensity;
+    if (lightingChanged) {
+        resetTemporalHistory();
+        lastEnvironmentIntensity_ = environmentIntensity;
+        lastLocalLightRevision_ = lightRevision;
     }
+    const bool visualize = surfelView() != SurfelView::Off;
+    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
+    const CameraView view = scene_.activeCamera().buildView(aspect);
+    // 圆盘视图不使用亚像素抖动，便于观察圆心和边界。
+    const glm::vec2 jitter = taaEnabled_ && !visualize ? TAAPass::jitterNdc(jitterIndex_, extent) : glm::vec2(0.0f);
+    const CameraBindings cameraBindings = cameraResources_->update(frameIndex, view, extent, jitter);
+    // 局部光阴影可以独立于 GI 使用光追，二者共享场景加速结构。
+    const bool traceShadows = !visualize && localLightsEnabled();
+    auto lights = lightResources_->update(frameIndex, scene_, localLightsEnabled(), environmentIntensity,
+                                          traceShadows ? rayTracing_.tlas() : VK_NULL_HANDLE);
+    lights.lightingChanged = lightingChanged;
+
     const VkCommandBuffer commands = frames_[frameIndex].commands;
     checkVkResult(vkResetCommandBuffer(commands, 0), "vkResetCommandBuffer");
     const VkCommandBufferBeginInfo beginInfo{
@@ -187,11 +200,6 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
     };
     checkVkResult(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
 
-    const float aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-    const CameraView view = scene_.activeCamera().buildView(aspect);
-    // 圆盘视图不使用亚像素抖动，便于观察圆心和边界。
-    const glm::vec2 jitter = taaEnabled_ && !visualize ? TAAPass::jitterNdc(jitterIndex_, extent) : glm::vec2(0.0f);
-    const CameraBindings cameraBindings = cameraResources_->update(frameIndex, view, extent, jitter);
     const auto objects = scene_.objects();
     previousMVP_.resize(objects.size(), Matrix4{0.0f});
     currentMVP_.resize(objects.size());
@@ -200,50 +208,17 @@ void SceneRenderer::recordCommands(std::size_t frameIndex, const dd_vulkan::Swap
     ShadowMap shadow{};
     if (!visualize) shadow = shadowPass_->record(commands, frameIndex, extent);
     const GBuffer& gbuffer = geometryPass_->record(commands, frameIndex, extent, cameraBindings, previousMVP_);
-    VkImageView gatheredMap = VK_NULL_HANDLE;
-    if (pool) {
-        if (!surfelUpdatePass_) {
-            surfelUpdatePass_ = std::make_unique<SurfelUpdatePass>(
-                device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
-        }
-        if (!surfelGridBuildPass_) {
-            surfelGridBuildPass_ = std::make_unique<SurfelGridBuildPass>(
-                device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
-        }
-        if (!surfelGenerationPass_) {
-            surfelGenerationPass_ = std::make_unique<SurfelGenerationPass>(
-                device_.handle(), physicalDevice_, cameraBindings.layout, static_cast<std::uint32_t>(frames_.size()));
-        }
-        // 先消费上一帧的可见和过密标记，回收后再建表。本帧新生成的圆盘在下帧登记。
-        surfelUpdatePass_->record(commands, frameIndex, cameraBindings.set, *pool);
-        const SurfelGrid grid = surfelGridBuildPass_->record(commands, frameIndex, cameraBindings.set, *pool);
-        SurfelOutput output = SurfelOutput::Coverage;
-        if (bounce) {
-            surfelRayPass_->record(commands, &scene_.directionalLight(), diffuseBounceCount_);
-            output = SurfelOutput::DiffuseBounce;
-        } else if (isSkyView(surfelView_)) {
-            surfelRayPass_->record(commands);
-            if (surfelView_ == SurfelView::GatheredSky) output = SurfelOutput::SkyVisibility;
-        }
-        const auto& result = surfelGenerationPass_->record(commands, frameIndex, gbuffer, cameraBindings.set,
-                                                          *pool, grid, output);
-        if (output != SurfelOutput::Coverage) gatheredMap = result.view();
-    }
 
     transitionSwapchainImage(commands, image.handle, acquiredForClear, colorAttachmentWrite);
-    if (visualize) {
-        if (!surfelVisualizationPass_) {
-            surfelVisualizationPass_ = std::make_unique<SurfelVisualizationPass>(
-                device_.handle(), static_cast<std::uint32_t>(frames_.size()));
-        }
-        surfelVisualizationPass_->record(commands, frameIndex, image.view, colorFormat, gbuffer, cameraBindings,
-                                         *pool, surfelView_, gatheredMap);
-    } else {
+    const auto gi = surfelGI_.record(commands, frameIndex, gbuffer.surface(), cameraBindings, lights,
+                                     {image.view, colorFormat});
+    if (!gi.debugDrawn) {
         const VkImageView litColor = taaEnabled_ ? taaPass_->prepareLightingTarget(commands, frameIndex, extent) : image.view;
         const VkFormat litFormat = taaEnabled_ ? TAAPass::hdrFormat : colorFormat;
         lightingPass_->record(commands, frameIndex, litColor, extent, litFormat, gbuffer, cameraBindings, shadow,
-                              scene_, gatheredMap);
-        transparentPass_->record(commands, litColor, litFormat, gbuffer.depth.view(), extent, scene_, view.view, cameraBindings, shadow);
+                              scene_, lights, gi.indirectDiffuse);
+        transparentPass_->record(commands, litColor, litFormat, gbuffer.depth.view(), extent, scene_, view.view,
+                                 cameraBindings, shadow, lights);
         if (taaEnabled_) {
             taaPass_->record(commands, frameIndex, gbuffer, image.view, colorFormat, historyValid_);
         }
@@ -332,7 +307,7 @@ bool SceneRenderer::draw(VkExtent2D windowExtent) {
     checkVkResult(vkResetFences(handle, 1, &frame.submissionFinished), "vkResetFences");
     checkVkResult(vkQueueSubmit2(device_.graphicsQueue(), 1, &submitInfo, frame.submissionFinished), "vkQueueSubmit2");
     previousMVP_.swap(currentMVP_);
-    historyValid_ = taaEnabled_ && surfelView_ == SurfelView::Off;
+    historyValid_ = taaEnabled_ && surfelView() == SurfelView::Off;
     if (historyValid_) ++jitterIndex_;
     frameIndex_ = (frameIndex_ + 1) % frames_.size();
 

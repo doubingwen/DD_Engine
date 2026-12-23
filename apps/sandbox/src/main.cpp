@@ -66,8 +66,17 @@ void populateScene(dd_renderer::Scene& scene, const dd_vulkan::Device& device, V
     }
     scene.directionalLight().setDirection({-0.8f, -0.3f, -1.0f});
     scene.directionalLight().setIntensity(3.0f);
+    // Sandbox 没有物理相机曝光。将导入的坎德拉强度缩放到当前太阳和 HDR 的亮度范围。
+    constexpr float importedLightScale = 0.00025f;
+    for (auto lamp : data.localLights) {
+        lamp.intensity *= importedLightScale;
+        scene.addLocalLight(lamp);
+    }
+    scene.setEnvironmentMap(executableDirectory() / "assets" / "environment" / "overcast_soil_puresky_2k.hdr");
+    scene.setEnvironmentIntensity(0.3f);
     std::cout << "Model loaded: " << model->vertexCount() << " vertices, " << model->indexCount() / 3
-              << " triangles, " << data.primitives.size() << " parts, " << data.materials.size() << " materials\n";
+              << " triangles, " << data.primitives.size() << " parts, " << data.materials.size() << " materials, "
+              << scene.localLights().size() << " local lights\n";
 }
 #endif
 
@@ -145,23 +154,32 @@ int main(int argc, char** argv) {
         std::cout << "Presentation queue acquired (family " << device.presentQueueFamilyIndex()
                   << ", queue 0)\n";
         dd_renderer::Scene scene;
-        if (argc > 2) throw std::runtime_error("Usage: dd_sandbox [model-file]");
-        populateScene(scene, device, physicalDevice.handle, argc == 2 ? std::filesystem::path(argv[1]) : startupModel());
+        if (argc > 3) throw std::runtime_error("Usage: dd_sandbox [model-file] [environment.hdr]");
+        populateScene(scene, device, physicalDevice.handle, argc >= 2 ? std::filesystem::path(argv[1]) : startupModel());
+        if (argc == 3) scene.setEnvironmentMap(argv[2]);
         dd_renderer::SceneRenderer renderer(device, physicalDevice.handle, surface.handle(), scene);
         std::cout << "Camera: hold right mouse and drag to look, WASD to move, T to toggle TAA, V to toggle surfels\n"
+                  << "Environment: E to toggle HDR sky and diffuse environment lighting\n"
+                  << "Local lights: L to toggle point and spot lights (direct and indirect)\n"
                   << (device.supportsRayQuery() ? "Sky visibility: R for individual surfels, G for the gathered surface"
                                                 : "Ray Query unavailable, R and G views disabled") << '\n'
-                  << (device.supportsRayMaterialTextures() ? "Surfel GI: B to isolate diffuse GI, 1/2/3 to set bounce limit"
+                  << (device.supportsRayMaterialTextures() ? "Surfel GI: B to isolate diffuse GI, 1-6 to set bounce limit, C to toggle cache, P to toggle Russian roulette, H to toggle light sharing, Y to toggle ray guiding"
                                                             : "Ray material textures unavailable. Direct lighting only, B disabled") << std::endl;
         window.show();
 
         bool taaEnabled = true;
         bool previousT = false;
+        bool previousE = false;
+        bool previousL = false;
         using dd_renderer::SurfelView;
         bool previousV = false;
         bool previousR = false;
         bool previousG = false;
         bool previousB = false;
+        bool previousH = false;
+        bool previousC = false;
+        bool previousP = false;
+        bool previousY = false;
         bool firstFramePresented = false;
         using Clock = std::chrono::steady_clock;
         auto lastFrame = Clock::now();
@@ -186,6 +204,12 @@ int main(int argc, char** argv) {
                 renderer.setTaaEnabled(taaEnabled);
             }
             previousT = tDown;
+            const bool eDown = window.keyDown('E');
+            if (eDown && !previousE) renderer.setEnvironmentEnabled(!renderer.environmentEnabled());
+            previousE = eDown;
+            const bool lDown = window.keyDown('L');
+            if (lDown && !previousL) renderer.setLocalLightsEnabled(!renderer.localLightsEnabled());
+            previousL = lDown;
             const bool vDown = window.keyDown('V');
             if (vDown && !previousV) {
                 renderer.setSurfelView(renderer.surfelView() == SurfelView::Id ? SurfelView::Off : SurfelView::Id);
@@ -209,8 +233,24 @@ int main(int argc, char** argv) {
                     ? SurfelView::Off : SurfelView::DiffuseBounce);
             }
             previousB = bDown;
+            const bool hDown = window.keyDown('H');
+            if (hDown && !previousH && device.supportsRayMaterialTextures())
+                renderer.setSurfelSharingEnabled(!renderer.surfelSharingEnabled());
+            previousH = hDown;
+            const bool cDown = window.keyDown('C');
+            if (cDown && !previousC && device.supportsRayMaterialTextures() && renderer.diffuseBounceCount() > 1)
+                renderer.setBounceCacheEnabled(!renderer.bounceCacheEnabled());
+            previousC = cDown;
+            const bool pDown = window.keyDown('P');
+            if (pDown && !previousP && device.supportsRayMaterialTextures() && renderer.diffuseBounceCount() > 1)
+                renderer.setRussianRouletteEnabled(!renderer.russianRouletteEnabled());
+            previousP = pDown;
+            const bool yDown = window.keyDown('Y');
+            if (yDown && !previousY && device.supportsRayMaterialTextures())
+                renderer.setSurfelRayGuidingEnabled(!renderer.surfelRayGuidingEnabled());
+            previousY = yDown;
             if (device.supportsRayMaterialTextures()) {
-                for (unsigned char key = '1'; key <= '3'; ++key) {
+                for (unsigned char key = '1'; key <= '0' + dd_renderer::SceneRenderer::maxDiffuseBounces; ++key) {
                     if (window.keyDown(key)) {
                         renderer.setDiffuseBounceCount(key - '0');
                         break;
@@ -236,9 +276,18 @@ int main(int argc, char** argv) {
                 if (renderer.surfelView() == SurfelView::GatheredSky) mode = L"Gathered sky visibility [G]";
                 if (renderer.surfelView() == SurfelView::DiffuseBounce) mode = L"Diffuse bounce [B]";
                 auto title = std::format(L"{} | {:.1f} FPS | {}", windowTitle, fps, mode);
+                if (renderer.surfelView() == SurfelView::Off || renderer.surfelView() == SurfelView::DiffuseBounce) {
+                    title += renderer.environmentEnabled() ? L" | Env ON [E]" : L" | Env OFF [E]";
+                    title += std::format(L" | Local lights {} [L]", renderer.localLightsEnabled() ? scene.localLights().size() : 0);
+                }
                 if (device.supportsRayMaterialTextures() &&
                     (renderer.surfelView() == SurfelView::Off || renderer.surfelView() == SurfelView::DiffuseBounce))
-                    title += std::format(L" | GI bounce limit {}", renderer.diffuseBounceCount());
+                    title += std::format(L" | GI steps {} / max {} | Sharing {} [H] | Bounce cache {} [C] | RR {} [P] | Guiding {} [Y]",
+                                         (std::min)(dd_renderer::SceneRenderer::regularDiffuseBounces, renderer.diffuseBounceCount()),
+                                         renderer.diffuseBounceCount(), renderer.surfelSharingEnabled() ? L"ON" : L"OFF",
+                                         renderer.bounceCacheEnabled() ? L"ON" : L"OFF",
+                                         renderer.russianRouletteEnabled() ? L"ON" : L"OFF",
+                                         renderer.surfelRayGuidingEnabled() ? L"ON" : L"OFF");
                 window.setTitle(title.c_str());
                 fpsSampleStart = sampleEnd;
                 presentedFrames = 0;

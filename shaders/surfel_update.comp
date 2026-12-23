@@ -5,6 +5,10 @@
 #include "surfel_grid.glsl"
 
 layout(local_size_x = surfelGridGroupSize) in;
+layout(push_constant) uniform UpdateSettings { uint sleepingMode; };
+const uint sleepingDisabled = 0u;
+const uint sleepingInspect = 2u;
+const uint sleepingInvalidate = 3u;
 layout(set = 0, binding = 0, std430) buffer Count { uint aliveCount; };
 layout(set = 0, binding = 1, std430) buffer Geometry { Surfel surfels[]; };
 layout(set = 0, binding = 2, std430) writeonly buffer Active { uint alive[]; };
@@ -22,16 +26,20 @@ layout(set = 0, binding = 5, std430) buffer Snapshot {
 //- 寿命降到 0，回收。
 
 bool shouldRecycle(uint id, SurfelRecycleInfo info, bool seen) {
-    Surfel surfel = surfels[id];
+    float radius = surfels[id].radius;
     // 过小或无限的大的圆盘直接回收。寿命为 0 的圆盘也回收。
-    if (!(surfel.radius >= 0.001) || isinf(surfel.radius) || info.life == 0u) return true;
+    if (!(radius >= 0.001) || isinf(radius) || info.life == 0u) return true;
     // 过密标记优先。即使圆盘被看到并已恢复满寿命，也要回收。
     if ((info.status & surfelOvercrowded) != 0u) return true;
+
+    // 80% 的上限由 spawnSurfel 在分配时检查。已有休眠盘按寿命回收，
+    // 避免刚到上限就清掉所有尚未被引用的新盘，下一帧再重复补点。
+    if ((info.status & surfelSleeping) != 0u) return sleepingMode == sleepingDisabled;
 
     float occupancy = float(previousCount) / float(alive.length());
     if (seen || occupancy < 0.8) return false;
 
-    float distanceFactor = smoothstep(50.0, 100.0, distance(eye.xyz, surfel.position));
+    float distanceFactor = smoothstep(50.0, 100.0, distance(eye.xyz, surfels[id].position));
     float age = 1.0 - float(info.life) / float(surfelMaxLife);
     float probability = occupancy * (0.1 * distanceFactor + 0.4 * age * age);
     uint seed = id ^ hash32(info.lastSeenFrame + surfelMaxLife - info.life);
@@ -47,20 +55,39 @@ void main() {
     SurfelRecycleInfo info = recycleInfo[id];
     // 用 & 单独检查可见位。例如 0x0A & 0x02 = 0x02，所以两个标记同时存在时 seen 仍为 true。
     bool seen = (info.status & surfelSeen) != 0u; //通过surfelSeen 只找状态中的可见位
+    bool sleeping = (info.status & surfelSleeping) != 0u;
+    if (sleeping && sleepingMode == sleepingInspect) {
+        // V 暂停追踪。保留休眠盘，Generate 只记录当前视角可见的盘，退出 V 才唤醒。
+        recycleInfo[id].status = surfelSleeping;
+        alive[atomicAdd(aliveCount, 1u)] = id;
+        return;
+    }
     info.frame = min(info.frame + 1u, 65535u);
-    if (seen) info.life = surfelMaxLife;//每次可见时刷新生命周期
+    if (sleeping && sleepingMode == sleepingInvalidate) {
+        // 几何体变化后不能再沿用旧的世界空间命中点。
+        info.life = 0u;
+    } else if (seen) {
+        info.life = surfelMaxLife;
+        info.status &= ~surfelSleeping; // 保留 ID 和已经积累的间接光。
+    } else if (sleeping && info.cacheReferences > sleepingRefThreshold)
+        info.life = sleepingMaxLife;
     else if (info.life > 0u) --info.life; //不可见-1
 
     // 每个旧 ID 只走一个分支。回收的 ID 追加到空闲栈尾，存活 ID 从头连续写入。
     if (shouldRecycle(id, info, seen)) {
         dead[atomicAdd(freeCount, 1u)] = id;
         info.life = 0u;
+        info.status = 0u;
     } else {
         // 先判断回收，再更新存活圆盘。随后 Count、Fill 和 Coverage 都读取这个新半径。
-        float previousRadius = seen ? surfels[id].radius : 0.0;
-        surfels[id].radius = calculateSurfelRadius(surfels[id].position, previousRadius);
+        // 唤醒当帧直接恢复普通尺寸，避免大圆盘参与屏幕插值。
+        float previousRadius = seen && !sleeping ? surfels[id].radius : 0.0;
+        surfels[id].radius = sleeping && !seen ? sleepingSurfelRadius(surfels[id].position)
+                                              : calculateSurfelRadius(surfels[id].position, previousRadius);
         alive[atomicAdd(aliveCount, 1u)] = id;
     }
-    info.status = 0u; // 上一帧的标记已用完，清零后由本帧 Generate 重新标记。
+    // 休眠跨帧保留，继承位只交给第一次 Integrate。可见与过密标记已消费。
+    info.status &= surfelSleeping | (info.frame == 1u ? surfelInherited : 0u);
+    info.cacheReferences = 0u;
     recycleInfo[id] = info;
 }

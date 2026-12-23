@@ -1,9 +1,8 @@
 #include "surfel_visualization_pass.h"
 
-#include "camera/camera_gpu_resources.h"
-#include "dd/renderer/scene_renderer.h"
+#include "dd/renderer/gi/surfel_gi.h"
+#include "dd/renderer/gi/surfel_pool.h"
 #include "dd/vulkan/check_result.h"
-#include "passes/geometry_pass.h"
 #include "surfel_compute_bindings.h"
 
 #include <iterator>
@@ -68,7 +67,7 @@ void SurfelVisualizationPass::releaseDescriptors() noexcept {
 }
 
 void SurfelVisualizationPass::record(VkCommandBuffer commands, std::size_t frameIndex, VkImageView target,
-    VkFormat colorFormat, const GBuffer& gbuffer, const CameraBindings& camera, const SurfelPool& pool,
+    VkFormat colorFormat, const SurfaceBindings& surface, const CameraBindings& camera, const SurfelPool& pool,
     SurfelView view, VkImageView gatheredMap) {
     const bool gather = view == SurfelView::GatheredSky || view == SurfelView::DiffuseBounce;
     const VkShaderStageFlags viewStage = gather ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
@@ -88,9 +87,9 @@ void SurfelVisualizationPass::record(VkCommandBuffer commands, std::size_t frame
     const VkDescriptorSet set = sets_.at(frameIndex);
     const VkDescriptorBufferInfo geometry{pool.surfels.handle(), 0, VK_WHOLE_SIZE};
     const VkDescriptorBufferInfo recycle{pool.recycleInfo.handle(), 0, VK_WHOLE_SIZE};
-    const VkDescriptorImageInfo depth{.imageView = gbuffer.depth.view(),
+    const VkDescriptorImageInfo depth{.imageView = surface.depth,
         .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    const VkDescriptorImageInfo normals{.imageView = gbuffer.colors[1].view(),
+    const VkDescriptorImageInfo normals{.imageView = surface.normals,
         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     const VkDescriptorImageInfo lighting{.imageView = gatheredMap, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
     const VkWriteDescriptorSet writes[] = {
@@ -113,7 +112,7 @@ void SurfelVisualizationPass::record(VkCommandBuffer commands, std::size_t frame
                       VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
     }
 
-    const VkExtent2D extent = gbuffer.depth.extent();
+    const VkExtent2D extent = surface.extent;
     const VkRect2D area{{0, 0}, extent};
     const VkRenderingAttachmentInfo color{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
         .imageView = target, .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
