@@ -6,7 +6,7 @@ DD_Engine 是一个用 **C++20 和 Vulkan 1.3** 编写的实时渲染引擎。�
 
 *Amazon Lumberyard Bistro 街景。本文图片均为 DD_Engine 在 GeForce RTX 5080 上运行时截取的 1280 × 720 画面。*
 
-[光照对比](#光照对比) · [Surfel GI](#surfel-gi) · [调试视图](#调试视图) · [运行示例](#运行示例) · [参考资料](#参考资料)
+[光照对比](#光照对比) · [Surfel GI](#surfel-gi) · [调试视图](#调试视图) · [代码框架](#代码框架) · [GI Pass 顺序](#surfel-gi-pass-顺序) · [运行示例](#运行示例) · [参考资料](#参考资料)
 
 ## 光照对比
 
@@ -62,6 +62,30 @@ DD_Engine 是一个用 **C++20 和 Vulkan 1.3** 编写的实时渲染引擎。�
 - **场景与材质**　加载静态 glTF、GLB 和基础 OBJ 模型，支持多材质、法线贴图和自发光。
 - **渲染管线**　不透明物体使用延迟渲染，玻璃等透明物体使用前向渲染。结合运动向量进行时域抗锯齿（TAA）。
 - **光照与阴影**　支持基于物理的着色（PBR）、方向光、点光源、聚光灯、级联阴影和 HDR 环境照明。
+
+## 代码框架
+
+[Sandbox](apps/sandbox/src/main.cpp) 是程序入口。`populateScene()` 加载模型、设置相机和光源、创建圆盘池。进入主循环后，Sandbox 每帧处理输入，更新相机并调用 `SceneRenderer::draw()`。
+
+![DD_Engine 模块关系图，Sandbox 使用平台、渲染器和 Vulkan 模块，Scene 为 SceneRenderer 提供场景数据](docs/diagrams/architecture.svg)
+
+场景数据和渲染流程分开管理。[Scene](engine/renderer/include/dd/renderer/scene.h) 持有物体、相机、光源和跨帧保留的 [SurfelPool](engine/renderer/include/dd/renderer/gi/surfel_pool.h)。[SceneRenderer](engine/renderer/include/dd/renderer/scene_renderer.h) 引用场景，管理两套在途帧资源，调度各个 Pass。局部光阴影与 GI 通过 [SceneRayTracing](engine/renderer/include/dd/renderer/scene_ray_tracing.h) 共享场景加速结构。
+
+### 一帧如何绘制
+
+`draw()` 取得交换链图像后，调用 [`recordCommands()`](engine/renderer/src/scene_renderer.cpp#L165) 录制命令。主画面按以下顺序调用各个 Pass，随后提交命令并呈现画面。
+
+[`ShadowPass`](engine/renderer/src/passes/shadow_pass.cpp) → [`GeometryPass`](engine/renderer/src/passes/geometry_pass.cpp) → **[`SurfelGI::record()`](engine/renderer/src/gi/surfel_gi.cpp#L66)** → [`LightingPass`](engine/renderer/src/passes/lighting_pass.cpp) → [`TransparentPass`](engine/renderer/src/passes/transparent_pass.cpp) → [`TAAPass`](engine/renderer/src/passes/taa_pass.cpp)（可选）
+
+## Surfel GI Pass 顺序
+
+主渲染器每帧调用一次 `SurfelGI::record()`，传入 G-Buffer 的深度与法线、相机和光照数据。下图展开这次调用。实线表示本帧的命令录制顺序，虚线表示圆盘池把数据带到下一帧。
+
+![Surfel GI 先更新圆盘和构建网格，主画面与 B 再追踪射线并积分，R 和 G 仅追踪天空，V 跳过追踪。各路径最后都执行圆盘生成](docs/diagrams/surfel-gi.svg)
+
+**为什么最后才生成圆盘？** 主画面先用已有圆盘[构建网格](engine/renderer/src/gi/surfel_grid_build_pass.cpp)、[追踪射线](engine/renderer/src/gi/surfel_ray_pass.cpp)并[更新光照](engine/renderer/src/gi/surfel_integrate_pass.cpp)。到了[生成阶段](engine/renderer/src/gi/surfel_generation_pass.cpp)，同一次邻居查询就能完成两件事，既能插值出当前表面的间接光，也能判断哪里还缺圆盘。新圆盘从下一帧的[更新阶段](engine/renderer/src/gi/surfel_update_pass.cpp)开始参与建表和追踪。
+
+主画面把宽高各减半的间接光图交给 `LightingPass` 上采样并合成。切换到[调试视图](#调试视图)后，仍会绘制 G-Buffer，但会跳过阴影、光照合成、透明和 TAA。此时由 [`SurfelVisualizationPass`](engine/renderer/src/gi/surfel_visualization_pass.cpp) 直接绘制到交换链，`V/R` 读取圆盘池，`G/B` 读取插值图。
 
 ## 运行示例
 

@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="496" viewBox="0 0 960 496" role="img" aria-labelledby="title desc">
+  <title id="title">DD_Engine 代码框架</title>
+  <desc id="desc">dd_sandbox 使用窗口、渲染器和 Vulkan 三个模块。Scene 持有场景数据和圆盘池。SceneRenderer 读取场景，调度渲染和全局光照，使用 Vulkan 资源和编译后的着色器。</desc>
+  <style>
+    text { font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif; fill: #d6e1ef; font-size: 18px; }
+    .title { font-size: 23px; font-weight: bold; fill: #f5f9ff; }
+    .label { font-size: 16px; fill: #a6b9cf; }
+    .module { fill: #152238; stroke: #374e68; }
+    .inner { fill: #192e43; stroke: #35516b; }
+    .blue { fill: #85c6ff; }
+    .green { fill: #69e3c5; }
+    .gold { fill: #ffce83; }
+    .link { fill: none; stroke: #91a9c3; stroke-width: 2; }
+  </style>
+  <rect width="960" height="496" rx="16" fill="#0c1525"/>
+
+  <!-- The application creates the window, the scene, the renderer and the Vulkan device. -->
+  <rect x="24" y="24" width="912" height="76" rx="12" fill="#192f4c" stroke="#456b91"/>
+  <path d="M49 49 L49 75 L70 62 Z" fill="#85c6ff"/>
+  <text x="86" y="70" class="title">dd_sandbox</text>
+  <text x="245" y="68" class="blue">main.cpp</text>
+  <path d="M352 44 V80" stroke="#527396"/>
+  <text x="380" y="69">加载场景、更新相机，每帧调用 SceneRenderer::draw()</text>
+  <path class="link" d="M121 100 V135 M480 100 V135 M839 100 V135"/>
+  <path fill="#91a9c3" d="M115 128 H127 L121 137 Z M474 128 H486 L480 137 Z M833 128 H845 L839 137 Z"/>
+
+  <!-- Platform and shader sources -->
+  <rect class="module" x="24" y="140" width="194" height="154" rx="12"/>
+  <text x="43" y="178" class="title blue">dd_platform</text>
+  <text x="43" y="216">Window</text>
+  <text x="43" y="246">Win32 窗口</text>
+  <text x="43" y="274">事件与键鼠输入</text>
+  <rect class="module" x="24" y="318" width="194" height="154" rx="12"/>
+  <text x="43" y="356" class="title gold">shaders/</text>
+  <text x="43" y="394">GLSL 着色器</text>
+  <text x="43" y="424">构建时编译为</text>
+  <text x="43" y="452">SPIR-V</text>
+  <path class="link" d="M218 396 H252 M702 396 H736"/>
+  <path fill="#91a9c3" d="M246 390 V402 L255 396 Z M730 390 V402 L739 396 Z"/>
+
+  <!-- Scene data and frame orchestration live in the renderer module. -->
+  <rect x="258" y="140" width="444" height="332" rx="12" fill="#10282f" stroke="#357369"/>
+  <text x="280" y="178" class="title green">dd_renderer</text>
+  <text x="548" y="176" class="label">engine/renderer</text>
+  <rect class="inner" x="276" y="196" width="408" height="88" rx="9"/>
+  <text class="title" x="294" y="229">Scene</text>
+  <text x="294" y="262">模型、相机、光源、环境与 SurfelPool</text>
+  <path class="link" d="M480 284 V321"/>
+  <path fill="#91a9c3" d="M474 315 H486 L480 324 Z"/>
+  <text class="label" x="493" y="309">场景数据</text>
+  <rect class="inner" x="276" y="327" width="408" height="127" rx="9"/>
+  <text class="title" x="294" y="362">SceneRenderer</text>
+  <text x="294" y="397">管理交换链、帧同步与场景光追资源</text>
+  <text x="294" y="430">调度常规渲染 Pass 与 <tspan class="green">SurfelGI</tspan></text>
+
+  <!-- Both the application and renderer use the Vulkan layer. -->
+  <rect class="module" x="742" y="140" width="194" height="332" rx="12"/>
+  <text x="761" y="178" class="title blue">dd_vulkan</text>
+  <text x="761" y="216">Instance</text>
+  <text x="761" y="246">Win32Surface</text>
+  <text x="761" y="276">Device</text>
+  <path d="M761 304 H917" stroke="#374e68"/>
+  <text x="761" y="339">Swapchain</text>
+  <text x="761" y="374">Image</text>
+  <text x="761" y="409">MeshBuffers</text>
+  <text x="761" y="444">GraphicsPipeline</text>
+</svg>

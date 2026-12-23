@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="782" viewBox="0 0 960 782" role="img" aria-labelledby="title desc">
+  <title id="title">SurfelGI::record 的 Pass 录制顺序</title>
+  <desc id="desc">先更新圆盘并构建网格。主画面和 B 追踪漫反射并积分，R 和 G 只追踪天空可见度，V 跳过射线。所有路径都执行圆盘生成，主画面交给光照合成，调试视图直接可视化。新圆盘在下一帧参与网格构建。</desc>
+  <style>
+    text { font-family: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', sans-serif; fill: #d6e1ef; font-size: 18px; }
+    .name { font-size: 21px; font-weight: bold; fill: #f5f9ff; }
+    .stage { fill: #16263c; stroke: #3b5674; }
+    .main { fill: #102c33; stroke: #357369; }
+    .debug { fill: #192f4c; stroke: #456b91; }
+    .index { font-weight: bold; fill: #92afce; }
+    .green { fill: #69e3c5; font-weight: bold; }
+    .blue { fill: #85c6ff; font-weight: bold; }
+    .gold { fill: #ffce83; }
+    .line { fill: none; stroke-width: 2; stroke: #91a9c3; }
+  </style>
+  <rect width="960" height="782" rx="16" fill="#0c1525"/>
+
+  <!-- The shared pool persists between frames. -->
+  <path d="M72 566 H32 V66 H64" fill="none" stroke="#ffce83" stroke-width="2" stroke-dasharray="6 6"/>
+  <path d="M60 60 V72 L70 66 Z" fill="#ffce83"/>
+  <rect x="12" y="246" width="40" height="112" fill="#0c1525"/>
+  <g text-anchor="middle">
+    <text class="gold" x="32" y="277">下</text>
+    <text class="gold" x="32" y="308">一</text>
+    <text class="gold" x="32" y="339">帧</text>
+  </g>
+
+  <!-- Common passes -->
+  <rect class="stage" x="72" y="24" width="864" height="84" rx="12"/>
+  <text x="94" y="73" class="index">01</text>
+  <text x="142" y="73" class="name">SurfelUpdatePass</text>
+  <text x="454" y="73">读取上帧标记，回收圆盘并调整半径</text>
+  <path class="line" d="M504 108 V133"/>
+  <path fill="#91a9c3" d="M498 127 H510 L504 136 Z"/>
+  <rect class="stage" x="72" y="140" width="864" height="84" rx="12"/>
+  <text x="94" y="189" class="index">02</text>
+  <text x="142" y="189" class="name">SurfelGridBuildPass</text>
+  <text x="454" y="176">构建空间网格，记录每格的圆盘 ID</text>
+  <text x="454" y="204" class="index">Prepare → Count → Allocate → Fill</text>
+
+  <!-- Main view and B trace diffuse light. R and G trace sky visibility only. V skips both. -->
+  <path class="line" d="M283 224 V278 M633 224 V278 M854 224 V516"/>
+  <path fill="#91a9c3" d="M277 272 H289 L283 281 Z M627 272 H639 L633 281 Z M848 510 H860 L854 519 Z"/>
+  <text x="301" y="258" class="green">主画面 / B</text>
+  <text x="651" y="258" class="blue">R / G</text>
+  <text x="872" y="258" class="blue">V</text>
+  <rect class="main" x="72" y="284" width="422" height="88" rx="12"/>
+  <text x="94" y="321" class="green">03</text>
+  <text x="142" y="321" class="name">SurfelRayPass</text>
+  <text x="142" y="351">自适应分配射线，追踪漫反射</text>
+  <path class="line" d="M283 372 V398"/>
+  <path fill="#91a9c3" d="M277 392 H289 L283 401 Z"/>
+  <rect class="main" x="72" y="404" width="422" height="88" rx="12"/>
+  <text x="94" y="441" class="green">04</text>
+  <text x="142" y="441" class="name">SurfelIntegratePass</text>
+  <text x="142" y="471">邻盘光照共享与 MSME 时间滤波</text>
+  <rect class="debug" x="516" y="284" width="234" height="88" rx="12"/>
+  <g text-anchor="middle">
+    <text x="633" y="321" class="name">SurfelRayPass</text>
+    <text x="633" y="351">仅追踪天空可见度</text>
+  </g>
+  <path class="line" d="M283 492 V516 M633 372 V516"/>
+  <path fill="#91a9c3" d="M277 510 H289 L283 519 Z M627 510 H639 L633 519 Z"/>
+  <rect x="779" y="353" width="150" height="70" fill="#0c1525"/>
+  <g text-anchor="middle">
+    <text x="854" y="382">跳过射线</text>
+    <text x="854" y="408">与光照积分</text>
+  </g>
+
+  <!-- Generation and the two consumers -->
+  <rect class="stage" x="72" y="524" width="864" height="84" rx="12"/>
+  <text x="94" y="573" class="index">05</text>
+  <text x="142" y="573" class="name">SurfelGenerationPass</text>
+  <text x="454" y="560">查询覆盖度，按视图插值并补充圆盘</text>
+  <text x="454" y="588" class="gold">新圆盘和标记保存在 SurfelPool</text>
+  <path class="line" d="M283 608 V664 M726 608 V664"/>
+  <path fill="#91a9c3" d="M277 658 H289 L283 667 Z M720 658 H732 L726 667 Z"/>
+  <text x="301" y="643" class="green">主画面</text>
+  <text x="744" y="643" class="blue">V / R / G / B</text>
+  <rect class="main" x="72" y="670" width="422" height="88" rx="12"/>
+  <rect class="debug" x="516" y="670" width="420" height="88" rx="12"/>
+  <g text-anchor="middle">
+    <text x="283" y="707" class="name">LightingPass</text>
+    <text x="283" y="737">上采样间接光，与直接光和自发光合成</text>
+    <text x="726" y="707" class="name">SurfelVisualizationPass</text>
+    <text x="726" y="737">直接将调试画面写入交换链</text>
+  </g>
+</svg>
